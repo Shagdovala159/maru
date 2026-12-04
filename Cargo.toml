@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/cat-rig",
+    "crates/cat-character",
+    "crates/cat-renderer",
+    "crates/cat-preview",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+cat-rig = { path = "crates/cat-rig" }
+cat-character = { path = "crates/cat-character" }
+cat-renderer = { path = "crates/cat-renderer" }
+serde = { version = "1", features = ["derive"] }
+tiny-skia = "0.11"
+fontdue = "0.9"
+png = "0.17"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

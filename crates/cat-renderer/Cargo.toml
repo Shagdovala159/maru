@@ -1,0 +1,11 @@
+[package]
+name = "cat-renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cat-rig.workspace = true
+cat-character.workspace = true
+tiny-skia.workspace = true
+fontdue.workspace = true

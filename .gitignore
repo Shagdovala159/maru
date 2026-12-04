@@ -41,3 +41,6 @@ macos/DerivedData/
 # Logs & crash dumps
 *.log
 crash.log
+
+# Local preview renders
+preview_out/
