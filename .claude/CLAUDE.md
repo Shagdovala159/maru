@@ -5,7 +5,7 @@ All other agent entrypoints (`CLAUDE.md`, `GEMINI.md`, `AGENTS.md`, `.agent/`, `
 
 ## Project Overview
 
-A lightweight native **Desktop Cat Companion** built with a **Pure Rust Core** (`tiny-skia` 2D vector renderer, second-order spring physics, procedural 48 kHz audio DSP, 2.5D head tracking, 4-limb NKRO keyboard/mouse/scroll mirroring) for **1 custom cat character** (modeled from the owner's cat photo).
+A lightweight native **Desktop Cat Companion** starring **Maru** (a chonky grey-brown mackerel tabby modeled from reference photos), built with a **Pure Rust Core** (`tiny-skia` 2D vector renderer, second-order spring physics, procedural 48 kHz audio DSP, 2.5D head tracking, 4-limb NKRO keyboard/mouse/scroll mirroring).
 
 - **Current priority**: Windows 10/11 (`x86_64-pc-windows-msvc`) — 100% Rust (`windows` crate + on-demand `egui` Settings & Live Recolor Studio).
 - **Future target (Phase 6)**: macOS Apple Silicon (`aarch64-apple-darwin`) — thin Swift + SwiftUI shell calling the shared Rust Core via `cat-ffi` (`.a` staticlib + C header).

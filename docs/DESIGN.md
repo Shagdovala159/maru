@@ -3,7 +3,7 @@
 > **Status**: Dokumen Spesifikasi Arsitektur & Implementasi (v1.3 — Windows-First Rust Core · Future macOS SwiftUI Shell)  
 > **Target Bahasa**: **Rust Core (100% untuk Windows)** + **Thin Swift/SwiftUI Shell** (khusus macOS Apple Silicon di Phase 6)  
 > **Prioritas Saat Ini**: **Fokus penuh Windows 10/11 (`x86_64-pc-windows-msvc`) terlebih dahulu**; macOS Apple Silicon (`aarch64-apple-darwin`) menyusul memakai Rust Core yang sama lewat `cat-ffi`.  
-> **Karakter Kucing**: **1 karakter kucing custom eksklusif** yang didesain prosedural 2.5D langsung dari foto kucing pengguna (tanpa sistem multi-skin / Dressing Room / SkinSwap).  
+> **Karakter Kucing**: **Maru** — 1 karakter kucing custom eksklusif (_Chonky Grey-Brown Mackerel Tabby_) yang didesain prosedural 2.5D langsung dari 4 foto asli Maru (tanpa sistem multi-skin / Dressing Room / SkinSwap).  
 > **Referensi Utama**:
 >
 > 1. Video referensi: [`Xiaozhi_-_Littleone_video_no_watermark.mp4`](file:///e:/cat-keyboard/Xiaozhi_-_Littleone_video_no_watermark.mp4) (720×1280, 13.54s)
@@ -178,30 +178,40 @@ rust-cat-desktop/
 
 ---
 
-## 3.4 Alur Desain Karakter Custom dari Foto Kucing (`cat-character`)
+## 3.4 Spesifikasi Karakter Custom: **Maru** (`cat-character`)
 
-Karena hanya ada **1 jenis kucing** yang dibuat berdasarkan foto kucing asli pengguna, seluruh atribut visual kucing dikodekan sebagai satu struktur statis yang bersih dan sangat mudah di-tuning hingga 100% mirip:
+Seluruh atribut visual **Maru** diekstrak langsung dari 4 foto referensi asli (_Chonky Grey-Brown Mackerel Tabby_) dan dikodekan sebagai satu struktur vektor 2.5D statis yang konsisten di semua pose:
 
 ```rust
 pub struct CatCharacterSpec {
-    pub name: &'static str,
-    pub proportions: CatProportions, // body_width, head_scale, cheek_fullness, ear_size, ear_pointiness, tail_length/thickness
-    pub palette: CatPalette,         // body, body_shade, head_base, belly, legs, paws, paw_pads, ear_outer, ear_inner, tail, tail_tip, nose, mouth, whiskers, crease, outline
-    pub eyes: EyeAppearance,         // iris_left, iris_right (mendukung heterochromia!), iris_gradient_stops, pupil_color, catchlight_style
-    pub coat_regions: &'static [CoatRegion], // Area warna besar (mis. dada putih, belang/calico, topi kepala, moncong, ujung ekor) di ruang head/body/ear/arm/tail
-    pub coat_marks: &'static [CoatMark],     // Corak halus (garis M dahi, garis pipi, belang punggung/ekor, bintik hidung, dsb.)
-    pub show_neutral_mouth: bool,    // false = gaya minimalis cozy video, true = mulut ω klasik
+    pub name: &'static str,          // "Maru"
+    pub proportions: CatProportions, // body_width: 1.20, head_scale: 1.02, cheek_fullness: 1.10, ear_size: 1.05, ear_pointiness: 1.15, tail_length: 1.05, tail_thickness: 1.18
+    pub palette: CatPalette,         // Lihat tabel palet Maru di bawah
+    pub eyes: EyeAppearance,         // Olive-chartreuse (#C5C97B -> #D8DC93) + eyeliner hitam (#242220)
+    pub coat_regions: &'static [CoatRegion], // Perut krem-pasir hangat (#D5C1A0), moncong & dagu putih-krem (#EBE6DC), ujung ekor hitam pekat (#1E1D1C)
+    pub coat_marks: &'static [CoatMark],     // Huruf M dahi, garis eyeliner pipi, 2 garis kalung dada, belang mackerel tubuh/lengan/ekor
+    pub show_neutral_mouth: bool,    // false = gaya minimalis cozy (hidung pink-terracotta menonjol), true = tambah mulut ω kecil
     pub cozy_tuck_paw: bool,         // true = cakar menganggur melipat manis ke dada saat 1-hand typing
 }
 ```
 
-**Checklist Ekstraksi Saat Foto Kucing Dikirim Pengguna**:
+### Tabel Palet & Corak Eksak **Maru**
 
-1. **Warna & Pola Bulu**: warna dasar tubuh & gradasi, ada/tidaknya dada/perut putih (_bib_), pola belang (_tabby_), _calico/tortie_, _tuxedo_, _colorpoint_, atau bintik unik (termasuk pola asimetris kanan vs kiri!).
-2. **Wajah & Mata**: warna iris asli (hijau zamrud, amber/emas, biru es, hazel, atau _odd-eye_), bentuk telinga (lancip/bulat/lipat), warna daun telinga dalam, warna hidung (_pink_ / hitam / _terracotta_), serta warna kumis.
-3. **Kaki & Ekor**: ada/tidaknya _white socks_ (kaus kaki putih), warna _toe beans_ (bantalan cakar), serta panjang/ketebalan dan cincin/ujung ekor.
-4. **Siluet & Proporsi**: ramping vs chubby/bulat, lebar pipi (_cheek fullness_), serta garis _outline_ hangat.
-5. **Verifikasi Visual Awal (6-Pose Preview Sheet)**: segera setelah foto diterima, kita render lembar uji 6 pose PNG (`Idle`, `Typing + Key Glow`, `Mouse + Scroll`, `Hunting Boba Eyes`, `Petting Happy 💛`, `Scruff Drag`) untuk direview pengguna sebelum masuk ke integrasi OS penuh!
+| Elemen                                             | Nilai / Hex                                                           | Detail Visual Asli Maru                                                                                  |
+| -------------------------------------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| **Proporsi Tubuh**                                 | `body_width = 1.20`, `cheek_fullness = 1.10`, `tail_thickness = 1.18` | Gembul/bulat (_chonky loaf_), pipi lembut penuh, ekor tebal empuk                                        |
+| **Bulu Dasar (`body` / `body_shade`)**             | `#8B8376` → `#696258`                                                 | Abu-cokelat taupe hangat (lebih gelap di punggung & sisi bahu, `#9F9688` di pipi atas)                   |
+| **Belang Mackerel (`stripes` / `stripes_soft`)**   | `#262422` / `#554F47`                                                 | Belang hitam-charcoal tegas di sisi badan, paha, lengan, dan punggung                                    |
+| **Perut (`belly`)**                                | `#D5C1A0` → `#C7B08C`                                                 | Bercak krem-pasir hangat lembut di bagian perut bawah                                                    |
+| **Kalung Dada (_Chest Necklaces_)**                | `#282522`                                                             | 1–2 garis gelap melengkung khas melintang di dada atas di bawah dagu                                     |
+| **Lengan & Cakar (`legs` / `paws`)**               | `#80786B` → `#4A4640` / `#3E3B36`                                     | Cincin belang gelap di lengan menuju **cakar abu-charcoal gelap tanpa kaus kaki putih**                  |
+| **Ekor (`tail` / `tail_tip`)**                     | `#8A8275` + cincin `#262422` → ujung `#1E1D1C`                        | Belang cincin tebal dengan **ujung ekor (22% terakhir) hitam pekat**                                     |
+| **Telinga (`ear_outer` / `ear_inner` / lynx tip)** | `#6E6960` / `#D8B2B3` / ujung `#2B2825`                               | Telinga lancip dengan bagian dalam merah muda dusty + sedikit bulu ujung gelap (_lynx tip_)              |
+| **Dahi & Pipi**                                    | `#262422`                                                             | Tanda **`M` tegas** di dahi + garis _eyeliner_ menyapu dari sudut luar mata ke pipi                      |
+| **Mata (`iris` / rim / pupil)**                    | `#C5C97B` → `#D8DC93` + rim `#242220`                                 | Iris kuning-hijau / olive-chartreuse berbingkai eyeliner gelap; pupil vertikal → boba bulat saat hunting |
+| **Moncong, Hidung & Kumis**                        | Muzzle `#EBE6DC`, Hidung `#D28A7C` (rim `#4A3B36`), Kumis `#ECEAE4`   | Pad kumis & dagu putih-krem, hidung segitiga pink-terracotta, 3 kumis putih terang per sisi              |
+
+**Verifikasi Visual Phase 1 (6-Pose Preview Sheet)**: segera setelah `cat-rig`, `cat-character`, dan `cat-renderer` berdiri, kita render lembar uji 6 pose PNG **Maru** (`Idle`, `Typing + Key Glow`, `Mouse + Scroll`, `Hunting Boba Eyes`, `Petting Happy 💛`, `Scruff Drag`) untuk review kemiripan langsung sebelum integrasi penuh OS.
 
 ---
 

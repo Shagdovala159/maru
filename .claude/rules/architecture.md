@@ -14,7 +14,7 @@ description: Core workspace architecture, crate boundaries, and target platforms
 
 - **Pure Rust Core (zero OS-specific dependencies)**:
   - `cat-rig`: `360x320` logical canvas, 2.5D dome/plane head projection, jaw-line clipping, `DeskHandedness` (Right-Handed / Left-Handed without mirroring QWERTY legends), 2D sliding mousepad & scroll wheel rig.
-  - `cat-character`: 1 bespoke custom cat specification modeled from the owner's cat photo + `DeskTheme` live recolor model.
+  - `cat-character`: Bespoke specification for **Maru** (chonky grey-brown mackerel tabby modeled from reference photos) + `DeskTheme` live recolor model.
   - `cat-input-state`: Multi-source keyboard deduplication, NKRO state, scroll impulse state, 2D mousepad cursor mapper, gamepad state, KPM & daily stats.
   - `cat-physics`: Second-order damped harmonic springs (`Spring1D`/`Spring2D`), full behavioral state machine (typing, hold, tuck-paw, 4-limb NKRO, scroll paw-scrub, hunting/boba eyes, dizzy, anger, petting + hearts, yawn/sleep, scruff drag, music headphones, password focus), adaptive FPS (`60/30/20/10/4 Hz`), pose dirty-skip.
   - `cat-renderer`: `tiny-skia` CPU SIMD 2D vector renderer + `fontdue`, producing premultiplied RGBA/BGRA `Pixmap` with static keyboard caching.

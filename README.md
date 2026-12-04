@@ -1,6 +1,6 @@
-# Cat Desktop
+# Maru Desktop
 
-A lightweight, native 2.5D desktop cat companion built with a **Pure Rust Core** (`tiny-skia` procedural vector renderer, damped-spring physics, 48 kHz procedural mechanical switch & purr audio DSP, hardware-level NKRO keyboard/mouse/scroll mirroring).
+A lightweight, native 2.5D desktop cat companion starring **Maru**, built with a **Pure Rust Core** (`tiny-skia` procedural vector renderer, damped-spring physics, 48 kHz procedural mechanical switch & purr audio DSP, hardware-level NKRO keyboard/mouse/scroll mirroring).
 
 ## Platform Focus
 
