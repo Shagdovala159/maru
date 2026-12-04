@@ -1,0 +1,43 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Node tooling (Prettier)
+node_modules/
+
+# Cargo lock for libraries (keep Cargo.lock for binary workspace once created)
+# Cargo.lock
+
+# Reference photos / private local assets (do not commit raw personal photos unless intended)
+assets/reference/
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Editors & IDEs
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+
+# Local agent overrides (keep shared repo configs tracked)
+.claude/settings.local.json
+.claude/*.local.md
+.agent/*.local.*
+.agents/*.local.*
+
+# macOS Xcode / Swift build artifacts (Phase 6)
+macos/.build/
+macos/DerivedData/
+*.xcarchive
+*.dmg
+*.dSYM/
+
+# Logs & crash dumps
+*.log
+crash.log

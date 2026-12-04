@@ -1,0 +1,20 @@
+# Build & dependency artifacts
+target/
+node_modules/
+Cargo.lock
+package-lock.json
+
+# macOS Swift build outputs
+macos/.build/
+macos/DerivedData/
+
+# Reference media
+assets/reference/
+
+# Formatted by dedicated language formatters (rustfmt / swift-format)
+*.rs
+*.swift
+*.toml
+
+# Shell hooks
+.githooks/
