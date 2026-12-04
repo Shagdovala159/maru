@@ -16,6 +16,8 @@ struct KeyboardCacheKey {
     theme: DeskTheme,
     handedness: DeskHandedness,
     level_keyboard: bool,
+    flip_horizontal: bool,
+    rotation_deg_10: i32,
     width: u32,
     height: u32,
 }
@@ -365,6 +367,8 @@ pub fn draw_keyboard(
             theme: theme.clone(),
             handedness: pose.handedness,
             level_keyboard: pose.level_keyboard,
+            flip_horizontal: pose.flip_horizontal,
+            rotation_deg_10: (pose.rotation_deg * 10.0).round() as i32,
             width: pixmap.width(),
             height: pixmap.height(),
         };
@@ -414,7 +418,14 @@ pub fn draw_keyboard(
     let diag_len2 = (diag.x * diag.x + diag.y * diag.y).max(1.0);
 
     for cap in &caps {
-        let press_glow = pose.key_glows.get(&cap.key).copied().unwrap_or(0.0);
+        let mut press_glow = pose.key_glows.get(&cap.key).copied().unwrap_or(0.0);
+        if press_glow < 1.0 && !pose.key_glows.is_empty() {
+            for (&k, &g) in &pose.key_glows {
+                if k.visual_key() == cap.key && g > press_glow {
+                    press_glow = g;
+                }
+            }
+        }
         let mut mq_strength = 0.0_f32;
         if pose.marquee_enabled {
             let c = KeyboardLayout::canvas_point(

@@ -3,8 +3,11 @@ resolver = "3"
 members = [
     "crates/cat-rig",
     "crates/cat-character",
+    "crates/cat-input-state",
     "crates/cat-renderer",
     "crates/cat-preview",
+    "crates/cat-platform-win",
+    "crates/cat-app-win",
 ]
 
 [workspace.package]
@@ -15,11 +18,32 @@ license = "MIT"
 [workspace.dependencies]
 cat-rig = { path = "crates/cat-rig" }
 cat-character = { path = "crates/cat-character" }
+cat-input-state = { path = "crates/cat-input-state" }
 cat-renderer = { path = "crates/cat-renderer" }
+cat-platform-win = { path = "crates/cat-platform-win" }
 serde = { version = "1", features = ["derive"] }
+toml = "0.8"
 tiny-skia = "0.11"
 fontdue = "0.9"
 png = "0.17"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
 opt-level = 3

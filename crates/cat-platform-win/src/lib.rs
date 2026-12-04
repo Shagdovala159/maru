@@ -1,0 +1,24 @@
+//! Windows 10/11 native platform host for Maru Desktop:
+//! layered transparent overlay, premultiplied BGRA DIB presentation, 3-layer global input,
+//! native system tray, click-through unlock paths, and anti-starvation event loop.
+
+pub mod config;
+
+#[cfg(windows)]
+pub mod dib;
+#[cfg(windows)]
+pub mod dpi;
+#[cfg(windows)]
+pub mod input;
+#[cfg(windows)]
+pub mod keymap;
+#[cfg(windows)]
+pub mod overlay;
+#[cfg(windows)]
+pub mod tray;
+
+pub use config::AppConfig;
+#[cfg(windows)]
+pub use keymap::layout_key_badge;
+#[cfg(windows)]
+pub use overlay::{OverlayDelegate, RunOptions, run_overlay_app};

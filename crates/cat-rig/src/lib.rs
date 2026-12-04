@@ -407,12 +407,133 @@ pub enum PhysicalKey {
     ArrowLeft,
     ArrowDown,
     ArrowRight,
+    // Extended physical keys mapped onto the 65% visual deck via `visual_key()`.
+    Grave,
+    RightControl,
+    ForwardDelete,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
 }
 
 impl PhysicalKey {
+    /// Complete list of supported physical keys for polling and diagnostics.
+    pub const ALL: &'static [PhysicalKey] = &[
+        Self::Escape,
+        Self::K1,
+        Self::K2,
+        Self::K3,
+        Self::K4,
+        Self::K5,
+        Self::K6,
+        Self::K7,
+        Self::K8,
+        Self::K9,
+        Self::K0,
+        Self::Minus,
+        Self::Equal,
+        Self::Backspace,
+        Self::Tab,
+        Self::Q,
+        Self::W,
+        Self::E,
+        Self::R,
+        Self::T,
+        Self::Y,
+        Self::U,
+        Self::I,
+        Self::O,
+        Self::P,
+        Self::LeftBracket,
+        Self::RightBracket,
+        Self::Backslash,
+        Self::CapsLock,
+        Self::A,
+        Self::S,
+        Self::D,
+        Self::F,
+        Self::G,
+        Self::H,
+        Self::J,
+        Self::K,
+        Self::L,
+        Self::Semicolon,
+        Self::Quote,
+        Self::Enter,
+        Self::LeftShift,
+        Self::Z,
+        Self::X,
+        Self::C,
+        Self::V,
+        Self::B,
+        Self::N,
+        Self::M,
+        Self::Comma,
+        Self::Period,
+        Self::Slash,
+        Self::RightShift,
+        Self::ArrowUp,
+        Self::LeftControl,
+        Self::LeftOption,
+        Self::LeftCommand,
+        Self::Space,
+        Self::RightCommand,
+        Self::RightOption,
+        Self::ArrowLeft,
+        Self::ArrowDown,
+        Self::ArrowRight,
+        Self::Grave,
+        Self::RightControl,
+        Self::ForwardDelete,
+        Self::F1,
+        Self::F2,
+        Self::F3,
+        Self::F4,
+        Self::F5,
+        Self::F6,
+        Self::F7,
+        Self::F8,
+        Self::F9,
+        Self::F10,
+        Self::F11,
+        Self::F12,
+    ];
+
+    /// Maps extended keys (F1-F12, Grave, ForwardDelete, RightControl) onto their 65% visual keycap.
+    #[inline]
+    pub const fn visual_key(self) -> Self {
+        match self {
+            Self::Grave => Self::Escape,
+            Self::ForwardDelete => Self::Backspace,
+            Self::RightControl => Self::RightOption,
+            Self::F1 => Self::K1,
+            Self::F2 => Self::K2,
+            Self::F3 => Self::K3,
+            Self::F4 => Self::K4,
+            Self::F5 => Self::K5,
+            Self::F6 => Self::K6,
+            Self::F7 => Self::K7,
+            Self::F8 => Self::K8,
+            Self::F9 => Self::K9,
+            Self::F10 => Self::K0,
+            Self::F11 => Self::Minus,
+            Self::F12 => Self::Equal,
+            other => other,
+        }
+    }
+
     /// Printed legend displayed on the 65% mechanical keycap when legends are enabled.
     pub const fn legend(self) -> &'static str {
-        match self {
+        match self.visual_key() {
             Self::Escape => "ESC",
             Self::K1 => "1",
             Self::K2 => "2",
@@ -473,13 +594,73 @@ impl PhysicalKey {
             Self::LeftOption | Self::RightOption => "ALT",
             Self::LeftCommand | Self::RightCommand => "WIN",
             Self::Space => "space",
+            _ => "",
         }
+    }
+
+    /// Crisp ASCII/readable label for floating keycap pills (avoids missing font glyphs).
+    pub const fn badge_label(self) -> &'static str {
+        match self {
+            Self::Grave => "~",
+            Self::Backspace => "BK",
+            Self::ForwardDelete => "DEL",
+            Self::RightControl => "CTL",
+            Self::F1 => "F1",
+            Self::F2 => "F2",
+            Self::F3 => "F3",
+            Self::F4 => "F4",
+            Self::F5 => "F5",
+            Self::F6 => "F6",
+            Self::F7 => "F7",
+            Self::F8 => "F8",
+            Self::F9 => "F9",
+            Self::F10 => "F10",
+            Self::F11 => "F11",
+            Self::F12 => "F12",
+            other => other.legend(),
+        }
+    }
+
+    /// True for letter and deletion keys used to detect whether Raw Input / Hook are delivering typing.
+    #[inline]
+    pub const fn is_typing_key(self) -> bool {
+        matches!(
+            self,
+            Self::A
+                | Self::B
+                | Self::C
+                | Self::D
+                | Self::E
+                | Self::F
+                | Self::G
+                | Self::H
+                | Self::I
+                | Self::J
+                | Self::K
+                | Self::L
+                | Self::M
+                | Self::N
+                | Self::O
+                | Self::P
+                | Self::Q
+                | Self::R
+                | Self::S
+                | Self::T
+                | Self::U
+                | Self::V
+                | Self::W
+                | Self::X
+                | Self::Y
+                | Self::Z
+                | Self::Backspace
+                | Self::ForwardDelete
+        )
     }
 
     /// True if this key sits on the viewer-left half of the cat-facing keyboard (cat's right hand).
     pub const fn prefers_viewer_left_paw(self) -> bool {
         matches!(
-            self,
+            self.visual_key(),
             Self::K7
                 | Self::K8
                 | Self::K9
@@ -690,8 +871,9 @@ impl KeyboardLayout {
     }
 
     pub fn canvas_point_for_key(key: PhysicalKey, handedness: DeskHandedness, level: bool) -> Vec2 {
+        let visual = key.visual_key();
         for cap in Self::keycaps() {
-            if cap.key == key {
+            if cap.key == visual {
                 let c = cap.normalized_center();
                 return Self::canvas_point(c.x, c.y, handedness, level);
             }
