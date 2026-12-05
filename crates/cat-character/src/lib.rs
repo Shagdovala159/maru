@@ -208,7 +208,7 @@ impl CatCharacterSpec {
 }
 
 /// Live "Recolor Everything" theme for keyboard chassis, keycaps, key glow, and mouse.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DeskTheme {
     pub name: String,
     pub kb_base: Rgba8,

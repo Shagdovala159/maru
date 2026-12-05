@@ -5,7 +5,8 @@
 
 use crate::desk::{KeyboardCache, draw_keyboard, draw_mouse};
 use crate::draw_helpers::{
-    CubicSeg, ScratchMasks, ellipse_path, mapped_cubic_path, polygon_path, polyline_path,
+    CubicSeg, GlyphTextCache, ScratchMasks, append_ellipse, append_mapped_cubic,
+    blit_premultiplied_at, ellipse_path, mapped_cubic_path, polygon_path, polyline_path,
     round_stroke, rounded_rect_path, solid_paint, to_color,
 };
 use crate::pose::CatPose;
@@ -17,8 +18,8 @@ use cat_rig::{
 };
 use fontdue::Font;
 use tiny_skia::{
-    FillRule, GradientStop, LinearGradient, Paint, Path, PathBuilder, Pixmap, Point,
-    RadialGradient, SpreadMode, Transform,
+    FillRule, GradientStop, LinearGradient, Paint, Path, PathBuilder, Pixmap, Point, SpreadMode,
+    Transform,
 };
 
 struct HeadCtx {
@@ -94,11 +95,25 @@ fn compute_tail_curve(
     let wag2 = (p * 1.3).cos() * (5.5 + 4.5 * pose.hunt_intensity + 3.5 * pose.tail_agility) * damp;
     let hunt_drop = pose.hunt_intensity * 12.0 * (1.0 - lie_s);
 
-    // Idle resting tail curving gracefully out to the open side
+    // Idle resting tail curving gracefully out to the open side (with hover flick & curl)
+    let flick = pose.tail_flick * damp;
+    let curl = pose.tail_curl * damp;
     let root_idle = Vec2::new(seat.x + dir * 34.0 * bw, seat.y - 6.0);
-    let c1_idle = root_idle + Vec2::new(dir * 26.0 * tl, 10.0 + wag1 * 0.4 + hunt_drop * 0.4);
-    let c2_idle = root_idle + Vec2::new(dir * 52.0 * tl, -14.0 + wag1 + hunt_drop * 0.7);
-    let tip_idle = root_idle + Vec2::new(dir * 76.0 * tl, -26.0 + wag2 + hunt_drop);
+    let c1_idle = root_idle
+        + Vec2::new(
+            dir * 26.0 * tl + flick.x * 0.25,
+            10.0 + wag1 * 0.4 + hunt_drop * 0.4 + flick.y * 0.22 + curl * 0.35,
+        );
+    let c2_idle = root_idle
+        + Vec2::new(
+            dir * 52.0 * tl + flick.x * 0.65 - dir * curl * 0.45,
+            -14.0 + wag1 + hunt_drop * 0.7 + flick.y * 0.60 - curl * 0.55,
+        );
+    let tip_idle = root_idle
+        + Vec2::new(
+            dir * 76.0 * tl + flick.x,
+            -26.0 + wag2 + hunt_drop + flick.y,
+        );
 
     // Sleep curl wrapping snugly around front of loaf
     let root_sleep = Vec2::new(seat.x + dir * 40.0 * bw, seat.y - 2.0);
@@ -222,30 +237,38 @@ fn draw_tail(
             p + extra + n * across
         };
 
-        // 3 dark rings along shaft + solid black tip from t = 0.78 onward
-        let bands: &[(f32, f32, Rgba8)] = &[
-            (0.16, 0.25, spec.palette.stripe_dark),
-            (0.37, 0.47, spec.palette.stripe_dark),
-            (0.58, 0.68, spec.palette.stripe_dark),
-            (0.78, 1.25, spec.palette.tail_tip),
+        // Batch the 3 dark rings into one Path + draw solid jet-black tip from t = 0.78 onward
+        let segs = [
+            CubicSeg::new(0.28, -5.0, -0.10, 3.0, 0.0, 13.0),
+            CubicSeg::new(0.40, 13.0, 0.70, 13.0, 1.0, 13.0),
+            CubicSeg::new(0.85, 4.0, 1.22, -4.0, 1.0, -13.0),
+            CubicSeg::new(0.65, -13.0, 0.40, -13.0, 0.0, -13.0),
         ];
-        for &(t0, t1, col) in bands {
-            let map = |u: f32, across: f32| on_tail(t0 + (t1 - t0) * u, across);
-            let segs = [
-                CubicSeg::new(0.28, -5.0, -0.10, 3.0, 0.0, 13.0),
-                CubicSeg::new(0.40, 13.0, 0.70, 13.0, 1.0, 13.0),
-                CubicSeg::new(0.85, 4.0, 1.22, -4.0, 1.0, -13.0),
-                CubicSeg::new(0.65, -13.0, 0.40, -13.0, 0.0, -13.0),
-            ];
-            if let Some(band_path) = mapped_cubic_path((0.0, -13.0), &segs, map) {
-                pixmap.fill_path(
-                    &band_path,
-                    &solid_paint(col),
-                    FillRule::Winding,
-                    transform,
-                    Some(mask),
-                );
-            }
+        let mut rings_pb = PathBuilder::new();
+        for &(t0, t1) in &[(0.16_f32, 0.25_f32), (0.37, 0.47), (0.58, 0.68)] {
+            append_mapped_cubic(&mut rings_pb, (0.0, -13.0), &segs, |u, across| {
+                on_tail(t0 + (t1 - t0) * u, across)
+            });
+        }
+        if let Some(rings_path) = rings_pb.finish() {
+            pixmap.fill_path(
+                &rings_path,
+                &solid_paint(spec.palette.stripe_dark),
+                FillRule::Winding,
+                transform,
+                Some(mask),
+            );
+        }
+        if let Some(tip_path) = mapped_cubic_path((0.0, -13.0), &segs, |u, across| {
+            on_tail(0.78 + (1.25 - 0.78) * u, across)
+        }) {
+            pixmap.fill_path(
+                &tip_path,
+                &solid_paint(spec.palette.tail_tip),
+                FillRule::Winding,
+                transform,
+                Some(mask),
+            );
         }
     }
 
@@ -572,13 +595,7 @@ fn draw_maru_silhouette(
             anti_alias: true,
             ..Paint::default()
         };
-        pixmap.fill_path(
-            &sil_path,
-            &paint,
-            FillRule::Winding,
-            transform,
-            masks.primary.as_ref(),
-        );
+        pixmap.fill_path(&sil_path, &paint, FillRule::Winding, transform, None);
     }
 
     // Continuous throat coordinate field (adapted from KuroCat TabbyCoat.hpp)
@@ -589,39 +606,38 @@ fn draw_maru_silhouette(
         h.lerp(b, t)
     };
 
-    // Build jaw-line body mask in `masks.secondary` intersected with `masks.primary` inside silhouette bbox
+    // Build tight jaw-line body mask in `masks.secondary` intersected with `masks.primary` inside silhouette bbox
     let sep_blend = smooth01(lie_s.max(pose.scruff_drag) / 0.25);
     let jaw_pts: Vec<Vec2> = jaw_side_polygon(false, spec.proportions.cheek_fullness)
         .into_iter()
-        .map(|p| head.face(p.x, p.y) + Vec2::new(0.0, -(1.0 - sep_blend) * 24.0))
+        .map(|p| {
+            let cx = p.x.clamp(-95.0, 95.0);
+            let cy = p.y.clamp(-20.0, 220.0);
+            head.face(cx, cy) + Vec2::new(0.0, -(1.0 - sep_blend) * 24.0)
+        })
         .collect();
     let has_body_clip = jaw_pts
         .first()
         .and_then(|_| polygon_path(&jaw_pts))
         .is_some_and(|jp| masks.fill_and_intersect_secondary(&jp, transform, Some(bounds)));
     let body_mask = if has_body_clip {
-        masks.secondary.as_ref()
+        masks.secondary_mask()
     } else {
-        masks.primary.as_ref()
+        masks.primary_mask()
     };
-    let sil_mask = masks.primary.as_ref();
+    let sil_mask = masks.primary_mask();
 
     let dark_paint = solid_paint(spec.palette.stripe_dark);
     let soft_paint = solid_paint(spec.palette.stripe_soft);
     let hi_paint = solid_paint(spec.palette.fur_highlight);
 
-    // 3. Maru's bold forked charcoal mackerel flank stripes (both sides!)
-    for sign in [-1.0_f32, 1.0_f32] {
-        let flank = |x: f32, y: f32| map_coat(sign * x, y + if sign < 0.0 { 1.6 } else { 0.0 });
+    // 3. Maru's bold forked charcoal mackerel flank stripes (batched into 2 paths!)
+    {
         let s1 = [
             CubicSeg::new(42.0, 26.0, 36.0, 31.0, 25.0, 34.0),
             CubicSeg::new(35.0, 34.0, 42.0, 32.0, 52.0, 29.0),
             CubicSeg::new(56.0, 27.0, 57.0, 24.0, 54.0, 22.0),
         ];
-        if let Some(p) = mapped_cubic_path((54.0, 22.0), &s1, flank) {
-            pixmap.fill_path(&p, &soft_paint, FillRule::Winding, transform, body_mask);
-        }
-
         let s2 = [
             CubicSeg::new(45.0, 30.0, 35.0, 42.0, 20.0, 43.0),
             CubicSeg::new(26.0, 46.0, 34.0, 45.0, 38.0, 42.0),
@@ -629,29 +645,17 @@ fn draw_maru_silhouette(
             CubicSeg::new(41.0, 49.0, 47.0, 43.0, 57.0, 39.0),
             CubicSeg::new(59.0, 36.0, 59.0, 34.0, 57.0, 31.0),
         ];
-        if let Some(p) = mapped_cubic_path((57.0, 31.0), &s2, flank) {
-            pixmap.fill_path(&p, &dark_paint, FillRule::Winding, transform, body_mask);
-        }
-
         let s3 = [
             CubicSeg::new(45.0, 48.0, 34.0, 61.0, 17.0, 61.0),
             CubicSeg::new(26.0, 65.0, 35.0, 62.0, 41.0, 59.0),
             CubicSeg::new(47.0, 57.0, 51.0, 58.0, 56.0, 56.0),
             CubicSeg::new(58.0, 53.0, 58.0, 51.0, 57.0, 49.0),
         ];
-        if let Some(p) = mapped_cubic_path((57.0, 49.0), &s3, flank) {
-            pixmap.fill_path(&p, &dark_paint, FillRule::Winding, transform, body_mask);
-        }
-
         let s4 = [
             CubicSeg::new(44.0, 63.0, 37.0, 73.0, 26.0, 75.0),
             CubicSeg::new(37.0, 75.0, 45.0, 72.0, 54.0, 68.0),
             CubicSeg::new(56.0, 66.0, 56.0, 64.0, 55.0, 62.0),
         ];
-        if let Some(p) = mapped_cubic_path((55.0, 62.0), &s4, flank) {
-            pixmap.fill_path(&p, &soft_paint, FillRule::Winding, transform, body_mask);
-        }
-
         let s5 = [
             CubicSeg::new(44.0, 72.0, 36.0, 85.0, 21.0, 87.0),
             CubicSeg::new(31.0, 89.0, 38.0, 86.0, 40.0, 84.0),
@@ -659,36 +663,50 @@ fn draw_maru_silhouette(
             CubicSeg::new(46.0, 88.0, 51.0, 84.0, 56.0, 82.0),
             CubicSeg::new(57.0, 78.0, 57.0, 75.0, 56.0, 73.0),
         ];
-        if let Some(p) = mapped_cubic_path((56.0, 73.0), &s5, flank) {
+        let mut soft_pb = PathBuilder::new();
+        let mut dark_pb = PathBuilder::new();
+        for sign in [-1.0_f32, 1.0_f32] {
+            let flank = |x: f32, y: f32| map_coat(sign * x, y + if sign < 0.0 { 1.6 } else { 0.0 });
+            append_mapped_cubic(&mut soft_pb, (54.0, 22.0), &s1, flank);
+            append_mapped_cubic(&mut soft_pb, (55.0, 62.0), &s4, flank);
+            append_mapped_cubic(&mut dark_pb, (57.0, 31.0), &s2, flank);
+            append_mapped_cubic(&mut dark_pb, (57.0, 49.0), &s3, flank);
+            append_mapped_cubic(&mut dark_pb, (56.0, 73.0), &s5, flank);
+        }
+        if let Some(p) = soft_pb.finish() {
+            pixmap.fill_path(&p, &soft_paint, FillRule::Winding, transform, body_mask);
+        }
+        if let Some(p) = dark_pb.finish() {
             pixmap.fill_path(&p, &dark_paint, FillRule::Winding, transform, body_mask);
         }
     }
 
-    // 4. Warm sandy-cream lower belly patch (authentic to IMG_0798.jpg & IMG_3531.jpg!)
+    // 4. Warm sandy-cream lower belly patch (authentic to IMG_0798.jpg & IMG_3531.jpg — soft 2-tier feather!)
     let belly_center = map_coat(0.0, 74.0);
-    if let Some(belly_path) = ellipse_path(
+    let belly_rx = 26.0 * bw;
+    let belly_ry = 32.0 * sy.max(0.5);
+    if let Some(outer) = ellipse_path(belly_center.x, belly_center.y + 3.0, belly_rx, belly_ry) {
+        pixmap.fill_path(
+            &outer,
+            &solid_paint(spec.palette.belly_outer.with_alpha(128)),
+            FillRule::Winding,
+            transform,
+            body_mask,
+        );
+    }
+    if let Some(core) = ellipse_path(
         belly_center.x,
-        belly_center.y,
-        26.0 * bw,
-        32.0 * sy.max(0.5),
-    ) && let Some(shader) = RadialGradient::new(
-        Point::from_xy(belly_center.x, belly_center.y + 4.0),
-        Point::from_xy(belly_center.x, belly_center.y + 4.0),
-        33.0 * bw,
-        vec![
-            GradientStop::new(0.0, to_color(spec.palette.belly_core.with_alpha(215))),
-            GradientStop::new(0.58, to_color(spec.palette.belly_outer.with_alpha(165))),
-            GradientStop::new(1.0, to_color(spec.palette.belly_outer.with_alpha(0))),
-        ],
-        SpreadMode::Pad,
-        Transform::identity(),
+        belly_center.y + 4.0,
+        belly_rx * 0.68,
+        belly_ry * 0.68,
     ) {
-        let paint = Paint {
-            shader,
-            anti_alias: true,
-            ..Paint::default()
-        };
-        pixmap.fill_path(&belly_path, &paint, FillRule::Winding, transform, body_mask);
+        pixmap.fill_path(
+            &core,
+            &solid_paint(spec.palette.belly_core.with_alpha(195)),
+            FillRule::Winding,
+            transform,
+            body_mask,
+        );
     }
 
     // 5. Maru's signature curved dark charcoal "chest necklace" bands right under the chin!
@@ -714,19 +732,14 @@ fn draw_maru_silhouette(
     }
 
     // 6. Maru's 3D Facial Markings: Forehead "M", Cleopatra Cheek Sweeps, White Muzzle & Chin!
-    for sign in [-1.0_f32, 1.0_f32] {
-        let f = |x: f32, y: f32| head.face(sign * x, y + if sign < 0.0 { -0.45 } else { 0.0 });
-
+    // Batched into 4 combined fill passes (highlights, dark stripes, soft cheek, whisker dots) + muzzles.
+    {
         let hl = [
             CubicSeg::new(4.0, -22.0, 6.0, -18.0, 6.0, -12.0),
             CubicSeg::new(8.0, -16.0, 9.0, -23.0, 11.0, -27.0),
             CubicSeg::new(9.0, -31.0, 6.0, -32.0, 4.0, -32.0),
             CubicSeg::new(3.0, -30.0, 2.0, -28.0, 1.0, -26.0),
         ];
-        if let Some(p) = mapped_cubic_path((1.0, -26.0), &hl, f) {
-            pixmap.fill_path(&p, &hi_paint, FillRule::Winding, transform, sil_mask);
-        }
-
         let m_outer = [
             CubicSeg::new(11.5, -30.0, 8.5, -26.5, 6.2, -23.5),
             CubicSeg::new(4.2, -20.0, 4.2, -16.0, 3.2, -13.0),
@@ -735,40 +748,24 @@ fn draw_maru_silhouette(
             CubicSeg::new(8.6, -33.5, 8.6, -34.5, 8.6, -36.5),
             CubicSeg::new(9.6, -36.5, 10.6, -36.5, 11.5, -35.5),
         ];
-        if let Some(p) = mapped_cubic_path((11.5, -35.5), &m_outer, f) {
-            pixmap.fill_path(&p, &dark_paint, FillRule::Winding, transform, sil_mask);
-        }
-
         let m_mid = [
             CubicSeg::new(3.4, -31.0, 3.6, -27.5, 2.6, -24.0),
             CubicSeg::new(1.6, -21.5, 0.8, -20.0, 0.6, -18.0),
             CubicSeg::new(0.0, -21.5, 0.0, -26.0, 0.0, -29.0),
             CubicSeg::new(0.0, -31.5, 0.2, -33.5, 1.0, -34.5),
         ];
-        if let Some(p) = mapped_cubic_path((1.0, -34.5), &m_mid, f) {
-            pixmap.fill_path(&p, &dark_paint, FillRule::Winding, transform, sil_mask);
-        }
-
         let temple = [
             CubicSeg::new(16.5, -27.0, 11.5, -21.5, 9.5, -14.5),
             CubicSeg::new(14.5, -17.5, 18.0, -23.0, 21.5, -27.0),
             CubicSeg::new(24.5, -29.0, 26.5, -29.0, 27.5, -31.0),
             CubicSeg::new(25.5, -33.5, 21.5, -34.5, 18.5, -34.5),
         ];
-        if let Some(p) = mapped_cubic_path((18.5, -34.5), &temple, f) {
-            pixmap.fill_path(&p, &dark_paint, FillRule::Winding, transform, sil_mask);
-        }
-
         let cheek_hi = [
             CubicSeg::new(36.0, -14.0, 32.0, -8.5, 26.0, -6.5),
             CubicSeg::new(30.5, -4.5, 35.0, -6.5, 38.5, -8.5),
             CubicSeg::new(41.0, -10.0, 43.0, -10.0, 46.0, -10.0),
             CubicSeg::new(46.0, -12.0, 46.0, -13.0, 45.0, -14.0),
         ];
-        if let Some(p) = mapped_cubic_path((45.0, -14.0), &cheek_hi, f) {
-            pixmap.fill_path(&p, &dark_paint, FillRule::Winding, transform, sil_mask);
-        }
-
         let cheek_mid = [
             CubicSeg::new(40.0, -1.0, 36.5, 5.2, 30.0, 7.2),
             CubicSeg::new(27.0, 9.0, 25.0, 9.2, 23.0, 9.2),
@@ -777,92 +774,123 @@ fn draw_maru_silhouette(
             CubicSeg::new(36.2, 13.5, 40.5, 7.5, 47.0, 7.2),
             CubicSeg::new(49.0, 4.2, 49.0, 2.2, 48.0, 0.0),
         ];
-        if let Some(p) = mapped_cubic_path((48.0, 0.0), &cheek_mid, f) {
-            pixmap.fill_path(&p, &dark_paint, FillRule::Winding, transform, sil_mask);
-        }
-
         let cheek_lo = [
             CubicSeg::new(38.0, 12.5, 34.0, 20.5, 24.5, 20.5),
             CubicSeg::new(32.0, 23.5, 37.5, 19.5, 45.0, 17.5),
             CubicSeg::new(47.0, 15.5, 47.0, 13.5, 46.0, 12.5),
         ];
-        if let Some(p) = mapped_cubic_path((46.0, 12.5), &cheek_lo, f) {
-            pixmap.fill_path(&p, &soft_paint, FillRule::Winding, transform, sil_mask);
-        }
-
         let brow = [
             CubicSeg::new(14.0, -17.0, 20.0, -19.0, 25.0, -17.0),
             CubicSeg::new(21.0, -17.0, 16.0, -15.0, 13.0, -12.0),
             CubicSeg::new(12.0, -12.0, 12.0, -12.0, 11.0, -13.0),
         ];
-        if let Some(p) = mapped_cubic_path((11.0, -13.0), &brow, f) {
-            pixmap.fill_path(&p, &hi_paint, FillRule::Winding, transform, sil_mask);
-        }
-
-        let m_center = f(10.5, 12.5);
         let muz = [
             CubicSeg::new(8.0, 5.5, 14.5, 6.5, 19.0, 7.0),
             CubicSeg::new(22.0, 8.5, 23.5, 12.0, 21.5, 15.5),
             CubicSeg::new(18.0, 20.0, 8.5, 22.0, 3.0, 19.5),
             CubicSeg::new(1.2, 16.0, 1.5, 12.0, 2.5, 8.5),
         ];
-        if let Some(p) = mapped_cubic_path((2.5, 8.5), &muz, f)
-            && let Some(shader) = RadialGradient::new(
-                Point::from_xy(m_center.x, m_center.y),
-                Point::from_xy(m_center.x, m_center.y),
-                16.5 * head.scale,
-                vec![
-                    GradientStop::new(0.0, to_color(spec.palette.muzzle_cream.with_alpha(235))),
-                    GradientStop::new(0.68, to_color(spec.palette.muzzle_cream.with_alpha(185))),
-                    GradientStop::new(1.0, to_color(spec.palette.muzzle_cream.with_alpha(0))),
-                ],
-                SpreadMode::Pad,
-                Transform::identity(),
-            )
-        {
-            let paint = Paint {
-                shader,
-                anti_alias: true,
-                ..Paint::default()
-            };
-            pixmap.fill_path(&p, &paint, FillRule::Winding, transform, sil_mask);
-        }
 
-        for &(dx, dy) in &[(11.4_f32, 12.2_f32), (14.8, 12.8), (13.3, 15.0)] {
-            let dot = f(dx, dy);
-            if let Some(dp) = ellipse_path(dot.x, dot.y, 0.72 * head.scale, 0.55 * head.scale) {
-                pixmap.fill_path(
-                    &dp,
-                    &solid_paint(spec.palette.whisker_dots),
-                    FillRule::Winding,
-                    transform,
-                    sil_mask,
+        let mut hi_pb = PathBuilder::new();
+        let mut dark_pb = PathBuilder::new();
+        let mut soft_pb = PathBuilder::new();
+        let mut dots_pb = PathBuilder::new();
+
+        for sign in [-1.0_f32, 1.0_f32] {
+            let f = |x: f32, y: f32| head.face(sign * x, y + if sign < 0.0 { -0.45 } else { 0.0 });
+            append_mapped_cubic(&mut hi_pb, (1.0, -26.0), &hl, f);
+            append_mapped_cubic(&mut hi_pb, (11.0, -13.0), &brow, f);
+            append_mapped_cubic(&mut dark_pb, (11.5, -35.5), &m_outer, f);
+            append_mapped_cubic(&mut dark_pb, (1.0, -34.5), &m_mid, f);
+            append_mapped_cubic(&mut dark_pb, (18.5, -34.5), &temple, f);
+            append_mapped_cubic(&mut dark_pb, (45.0, -14.0), &cheek_hi, f);
+            append_mapped_cubic(&mut dark_pb, (48.0, 0.0), &cheek_mid, f);
+            append_mapped_cubic(&mut soft_pb, (46.0, 12.5), &cheek_lo, f);
+
+            for &(dx, dy) in &[(11.4_f32, 12.2_f32), (14.8, 12.8), (13.3, 15.0)] {
+                let dot = f(dx, dy);
+                append_ellipse(
+                    &mut dots_pb,
+                    dot.x,
+                    dot.y,
+                    0.72 * head.scale,
+                    0.55 * head.scale,
                 );
             }
         }
+
+        if let Some(p) = hi_pb.finish() {
+            pixmap.fill_path(&p, &hi_paint, FillRule::Winding, transform, sil_mask);
+        }
+        if let Some(p) = dark_pb.finish() {
+            pixmap.fill_path(&p, &dark_paint, FillRule::Winding, transform, sil_mask);
+        }
+        if let Some(p) = soft_pb.finish() {
+            pixmap.fill_path(&p, &soft_paint, FillRule::Winding, transform, sil_mask);
+        }
+
+        let mut muz_pb = PathBuilder::new();
+        let mut muz_core_pb = PathBuilder::new();
+        for sign in [-1.0_f32, 1.0_f32] {
+            let f = |x: f32, y: f32| head.face(sign * x, y + if sign < 0.0 { -0.45 } else { 0.0 });
+            append_mapped_cubic(&mut muz_pb, (2.5, 8.5), &muz, f);
+            let m_center = f(10.5, 13.0);
+            append_ellipse(
+                &mut muz_core_pb,
+                m_center.x,
+                m_center.y,
+                8.8 * head.scale,
+                6.2 * head.scale,
+            );
+        }
+        if let Some(p) = muz_pb.finish() {
+            pixmap.fill_path(
+                &p,
+                &solid_paint(spec.palette.muzzle_cream.with_alpha(165)),
+                FillRule::Winding,
+                transform,
+                sil_mask,
+            );
+        }
+        if let Some(p) = muz_core_pb.finish() {
+            pixmap.fill_path(
+                &p,
+                &solid_paint(spec.palette.muzzle_cream.with_alpha(195)),
+                FillRule::Winding,
+                transform,
+                sil_mask,
+            );
+        }
+        if let Some(dp) = dots_pb.finish() {
+            pixmap.fill_path(
+                &dp,
+                &solid_paint(spec.palette.whisker_dots),
+                FillRule::Winding,
+                transform,
+                sil_mask,
+            );
+        }
     }
 
-    // Soft white chin puff right below the mouth
+    // Soft white chin puff right below the mouth (2-tier soft feather)
     let chin = head.face(0.0, 19.5);
-    if let Some(chin_ell) = ellipse_path(chin.x, chin.y, 11.5 * head.scale, 6.2 * head.scale)
-        && let Some(shader) = RadialGradient::new(
-            Point::from_xy(chin.x, chin.y),
-            Point::from_xy(chin.x, chin.y),
-            12.0 * head.scale,
-            vec![
-                GradientStop::new(0.0, to_color(spec.palette.muzzle_cream.with_alpha(225))),
-                GradientStop::new(1.0, to_color(spec.palette.muzzle_cream.with_alpha(0))),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        )
-    {
-        let paint = Paint {
-            shader,
-            anti_alias: true,
-            ..Paint::default()
-        };
-        pixmap.fill_path(&chin_ell, &paint, FillRule::Winding, transform, sil_mask);
+    if let Some(chin_ell) = ellipse_path(chin.x, chin.y, 11.5 * head.scale, 6.2 * head.scale) {
+        pixmap.fill_path(
+            &chin_ell,
+            &solid_paint(spec.palette.muzzle_cream.with_alpha(145)),
+            FillRule::Winding,
+            transform,
+            sil_mask,
+        );
+    }
+    if let Some(chin_core) = ellipse_path(chin.x, chin.y, 7.6 * head.scale, 4.1 * head.scale) {
+        pixmap.fill_path(
+            &chin_core,
+            &solid_paint(spec.palette.muzzle_cream.with_alpha(185)),
+            FillRule::Winding,
+            transform,
+            sil_mask,
+        );
     }
 
     // 7. Cozy warm silhouette outline
@@ -907,20 +935,20 @@ fn draw_maru_silhouette(
                 paw_ts,
                 None,
             );
-            // Cute toe separation ticks
+            // Cute toe separation ticks (batched into 1 Path)
+            let mut ticks_pb = PathBuilder::new();
             for tx in [-2.6_f32, 2.6_f32] {
-                if let Some(tick) = polyline_path(&[
-                    Vec2::new(cx + tx, cy + h * 0.12),
-                    Vec2::new(cx + tx * 0.9, cy + h * 0.44),
-                ]) {
-                    pixmap.stroke_path(
-                        &tick,
-                        &solid_paint(spec.palette.crease),
-                        &round_stroke(1.0),
-                        paw_ts,
-                        None,
-                    );
-                }
+                ticks_pb.move_to(cx + tx, cy + h * 0.12);
+                ticks_pb.line_to(cx + tx * 0.9, cy + h * 0.44);
+            }
+            if let Some(ticks) = ticks_pb.finish() {
+                pixmap.stroke_path(
+                    &ticks,
+                    &solid_paint(spec.palette.crease),
+                    &round_stroke(1.0),
+                    paw_ts,
+                    None,
+                );
             }
         }
     };
@@ -949,7 +977,7 @@ fn draw_limb(
     paw_fade_start: f32,
     paw_fade_end: f32,
 ) {
-    const STEPS: usize = 14;
+    const STEPS: usize = 10;
     let eval_q = |t: f32| -> Vec2 {
         let u = 1.0 - t;
         start * (u * u) + ctrl * (2.0 * u * t) + end * (t * t)
@@ -1029,10 +1057,10 @@ fn draw_limb(
             anti_alias: true,
             ..Paint::default()
         };
-        pixmap.fill_path(&limb_path, &paint, FillRule::Winding, transform, Some(mask));
+        pixmap.fill_path(&limb_path, &paint, FillRule::Winding, transform, None);
     }
 
-    // 2. Three wavy charcoal mackerel bracelet rings along Maru's arm
+    // 2. Three wavy charcoal mackerel bracelet rings along Maru's arm (batched dark rings)
     let map_arm = |side: f32, t: f32| -> Vec2 {
         let tc = t.clamp(0.0, 1.0);
         let p = eval_q(tc);
@@ -1047,21 +1075,31 @@ fn draw_limb(
         CubicSeg::new(0.26, 1.60, -0.20, 0.58, -0.61, 0.90),
         CubicSeg::new(-0.66, 0.60, -0.66, 0.20, -0.60, 0.0),
     ];
-    for &(t_pos, thick, col) in &[
-        (0.26_f32, 0.09_f32, spec.palette.stripe_soft),
-        (0.48_f32, 0.10_f32, spec.palette.stripe_dark),
-        (0.69_f32, 0.08_f32, spec.palette.stripe_dark),
-    ] {
-        let local = |x: f32, v: f32| map_arm(x, t_pos + v * thick);
-        if let Some(rp) = mapped_cubic_path((-0.60, 0.0), &ring_segs, local) {
-            pixmap.fill_path(
-                &rp,
-                &solid_paint(col),
-                FillRule::Winding,
-                transform,
-                Some(mask),
-            );
-        }
+    if let Some(rp) =
+        mapped_cubic_path((-0.60, 0.0), &ring_segs, |x, v| map_arm(x, 0.26 + v * 0.09))
+    {
+        pixmap.fill_path(
+            &rp,
+            &solid_paint(spec.palette.stripe_soft),
+            FillRule::Winding,
+            transform,
+            Some(mask),
+        );
+    }
+    let mut dark_rings_pb = PathBuilder::new();
+    for &(t_pos, thick) in &[(0.48_f32, 0.10_f32), (0.69, 0.08)] {
+        append_mapped_cubic(&mut dark_rings_pb, (-0.60, 0.0), &ring_segs, |x, v| {
+            map_arm(x, t_pos + v * thick)
+        });
+    }
+    if let Some(rp) = dark_rings_pb.finish() {
+        pixmap.fill_path(
+            &rp,
+            &solid_paint(spec.palette.stripe_dark),
+            FillRule::Winding,
+            transform,
+            Some(mask),
+        );
     }
 
     // 3. Smooth smoky-charcoal paw fade (`0.70 -> 0.86` active, `0.74 -> 0.85` drag) — NO hard cut!
@@ -1085,40 +1123,27 @@ fn draw_limb(
             anti_alias: true,
             ..Paint::default()
         };
-        pixmap.fill_path(&limb_path, &paint, FillRule::Winding, transform, Some(mask));
+        pixmap.fill_path(&limb_path, &paint, FillRule::Winding, transform, None);
     }
 
-    // 4. Seamless outer outline starting after the shoulder blend (`t >= 0.24`)
-    if let Some(l_edge) = polyline_path(&left_pts[3..]) {
-        pixmap.stroke_path(
-            &l_edge,
-            &solid_paint(spec.palette.outline),
-            &round_stroke(1.35),
-            transform,
-            None,
-        );
+    // 4. Seamless outer outline starting after the shoulder blend (`t >= 0.20`) — batched into 1 Path!
+    let mut edge_pb = PathBuilder::new();
+    edge_pb.move_to(left_pts[2].x, left_pts[2].y);
+    for p in &left_pts[3..] {
+        edge_pb.line_to(p.x, p.y);
     }
-    if let Some(r_edge) = polyline_path(&right_pts[3..]) {
-        pixmap.stroke_path(
-            &r_edge,
-            &solid_paint(spec.palette.outline),
-            &round_stroke(1.35),
-            transform,
-            None,
-        );
-    }
-    // Rounded paw bottom contour + 2 cute toe lines
-    let mut cap_pb = PathBuilder::new();
     let l_last = *left_pts.last().unwrap();
     let r_last = *right_pts.last().unwrap();
     let lc2 = l_last + tan1 * (paw_r * 0.8);
     let rc2 = r_last + tan1 * (paw_r * 0.8);
-    cap_pb.move_to(l_last.x, l_last.y);
-    cap_pb.quad_to(lc2.x, lc2.y, tip_apex.x, tip_apex.y);
-    cap_pb.quad_to(rc2.x, rc2.y, r_last.x, r_last.y);
-    if let Some(cap_path) = cap_pb.finish() {
+    edge_pb.quad_to(lc2.x, lc2.y, tip_apex.x, tip_apex.y);
+    edge_pb.quad_to(rc2.x, rc2.y, r_last.x, r_last.y);
+    for p in right_pts[2..right_pts.len() - 1].iter().rev() {
+        edge_pb.line_to(p.x, p.y);
+    }
+    if let Some(edge_path) = edge_pb.finish() {
         pixmap.stroke_path(
-            &cap_path,
+            &edge_path,
             &solid_paint(spec.palette.outline),
             &round_stroke(1.35),
             transform,
@@ -1126,18 +1151,21 @@ fn draw_limb(
         );
     }
     let n1 = Vec2::new(-tan1.y, tan1.x);
+    let mut toes_pb = PathBuilder::new();
     for side in [-2.3_f32, 2.3_f32] {
         let p0 = end + n1 * side + tan1 * 1.4;
         let p1 = end + n1 * (side * 0.85) + tan1 * (paw_r * 0.78);
-        if let Some(toe) = polyline_path(&[p0, p1]) {
-            pixmap.stroke_path(
-                &toe,
-                &solid_paint(spec.palette.crease),
-                &round_stroke(1.0),
-                transform,
-                None,
-            );
-        }
+        toes_pb.move_to(p0.x, p0.y);
+        toes_pb.line_to(p1.x, p1.y);
+    }
+    if let Some(toes) = toes_pb.finish() {
+        pixmap.stroke_path(
+            &toes,
+            &solid_paint(spec.palette.crease),
+            &round_stroke(1.0),
+            transform,
+            None,
+        );
     }
 }
 
@@ -1208,7 +1236,7 @@ fn draw_idle_front_leg(
             anti_alias: true,
             ..Paint::default()
         };
-        pixmap.fill_path(&path, &paint, FillRule::Winding, transform, Some(mask));
+        pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
     }
 
     // 2. Two horizontal charcoal bracelet rings
@@ -1246,7 +1274,7 @@ fn draw_idle_front_leg(
             anti_alias: true,
             ..Paint::default()
         };
-        pixmap.fill_path(&path, &paint, FillRule::Winding, transform, Some(mask));
+        pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
     }
 
     // 4. Side creases & rounded bottom paw contour + toe lines
@@ -1479,7 +1507,11 @@ fn draw_eye_3d(
             );
         }
         let mut pts = Vec::with_capacity(42);
-        let spin = pose.time * 7.5 * sign;
+        let spin = if pose.dizzy_phase.abs() > 1e-4 {
+            pose.dizzy_phase * sign
+        } else {
+            pose.time * 7.5 * sign
+        };
         for i in 0..42 {
             let t = i as f32 / 41.0;
             let theta = spin + t * 5.2 * std::f32::consts::PI * sign;
@@ -1620,7 +1652,7 @@ fn draw_eye_3d(
         }
     }
 
-    let clip_mask = masks.primary.as_ref();
+    let clip_mask = masks.primary_mask();
 
     // 1. Maru's olive-chartreuse vertical iris gradient
     if let Some(shader) = LinearGradient::new(
@@ -1639,7 +1671,12 @@ fn draw_eye_3d(
             anti_alias: true,
             ..Paint::default()
         };
-        pixmap.fill_path(&eye_ellipse, &paint, FillRule::Winding, open_ts, clip_mask);
+        let iris_mask = if closure > 0.01 || pose.anger_intensity > 0.08 {
+            clip_mask
+        } else {
+            None
+        };
+        pixmap.fill_path(&eye_ellipse, &paint, FillRule::Winding, open_ts, iris_mask);
     }
 
     // 2. Pupil morphing smoothly from vertical slit -> huge round boba eye!
@@ -1935,6 +1972,7 @@ fn draw_scruff_drag(
     masks: &mut ScratchMasks,
     kb_cache: &mut KeyboardCache,
     font: Option<&Font>,
+    text_cache: &mut GlyphTextCache,
     spec: &CatCharacterSpec,
     pose: &CatPose,
     theme: &DeskTheme,
@@ -2024,7 +2062,9 @@ fn draw_scruff_drag(
     };
     carried_pose.mouse_slide = mouse_inward;
     draw_mouse(pixmap, masks, &carried_pose, theme, carry_ts);
-    draw_keyboard(pixmap, kb_cache, font, pose, theme, carry_ts, false);
+    draw_keyboard(
+        pixmap, kb_cache, font, text_cache, pose, theme, carry_ts, false,
+    );
 
     // 7. Front arms gripping mouse (on mouse side) + keyboard edge (on kb side), Red-Line #1!
     let sh_y = head_center.y + 42.0 * hs;
@@ -2077,13 +2117,204 @@ fn draw_scruff_drag(
     draw_music_headphones(pixmap, &head, pose, drag_ts);
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BakedCoatKey {
+    width: u32,
+    height: u32,
+    handedness: DeskHandedness,
+    white_outline: bool,
+    flip_horizontal: bool,
+    rotation_deg_10: i32,
+    head_yaw_24: i32,
+    head_pitch_24: i32,
+    head_tilt_24: i32,
+    head_offset_y_4: i32,
+    body_shift_x_4: i32,
+    body_tilt_24: i32,
+    body_squash_24: i32,
+    lie_24: i32,
+    breath_2: i32,
+    ear_fold_16: i32,
+    ear_twitch_16: i32,
+    dizzy_24: i32,
+    hind_right_tucked: bool,
+}
+
+/// Tight-cropped offscreen cache for Maru's 3D ears + unified mackerel tabby coat silhouette.
+/// Eliminates re-rasterizing 30+ Bezier stripes & jaw clipping masks on frames where only
+/// paws, keys, eyes, mouse, tail, pills, or particles animate (`<= 2.5 ms/frame` @ 2x DPI!).
+#[derive(Default)]
+pub struct BakedCoatCache {
+    key: Option<BakedCoatKey>,
+    pixmap: Option<Pixmap>,
+    offset_x: i32,
+    offset_y: i32,
+    local_masks: ScratchMasks,
+}
+
+impl BakedCoatCache {
+    pub fn invalidate(&mut self) {
+        self.key = None;
+        self.pixmap = None;
+        self.offset_x = 0;
+        self.offset_y = 0;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_or_blit(
+        &mut self,
+        pixmap: &mut Pixmap,
+        head: &HeadCtx,
+        body: &BodyCtx,
+        spec: &CatCharacterSpec,
+        pose: &CatPose,
+        breath: f32,
+        cat_ts: Transform,
+    ) {
+        let want_key = BakedCoatKey {
+            width: pixmap.width(),
+            height: pixmap.height(),
+            handedness: pose.handedness,
+            white_outline: pose.white_sticker_outline,
+            flip_horizontal: pose.flip_horizontal,
+            rotation_deg_10: (pose.rotation_deg * 10.0).round() as i32,
+            head_yaw_24: (pose.head_yaw * 24.0).round() as i32,
+            head_pitch_24: (pose.head_pitch * 24.0).round() as i32,
+            head_tilt_24: (pose.head_tilt * 24.0).round() as i32,
+            head_offset_y_4: (pose.head_offset_y * 4.0).round() as i32,
+            body_shift_x_4: (pose.body_shift_x * 4.0).round() as i32,
+            body_tilt_24: (pose.body_tilt * 24.0).round() as i32,
+            body_squash_24: (pose.body_squash * 24.0).round() as i32,
+            lie_24: (pose.lie_intensity * 24.0).round() as i32,
+            breath_2: (breath * 2.0).round() as i32,
+            ear_fold_16: (pose.ear_fold * 16.0).round() as i32,
+            ear_twitch_16: (pose.ear_twitch * 16.0).round() as i32,
+            dizzy_24: if pose.dizzy_intensity > 0.01 {
+                (pose.dizzy_intensity * 24.0).round() as i32 * 100
+                    + (pose.time * 12.0).round() as i32
+            } else {
+                0
+            },
+            hind_right_tucked: pose.hind_foot_active <= 0.15,
+        };
+
+        if self.key.as_ref() != Some(&want_key) || self.pixmap.is_none() {
+            // Compute tight pixel bounding box around Maru's head (with ears) + seated torso
+            let cx = body.seat.x;
+            let corners = [
+                Vec2::new(cx - 88.0, head.center.y - 72.0),
+                Vec2::new(cx + 88.0, head.center.y - 72.0),
+                Vec2::new(cx + 92.0, body.seat.y + 42.0),
+                Vec2::new(cx - 92.0, body.seat.y + 42.0),
+            ];
+            let mut min_x = f32::INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
+            for c in corners {
+                let mut pt = Point::from_xy(c.x, c.y);
+                cat_ts.map_point(&mut pt);
+                min_x = min_x.min(pt.x);
+                min_y = min_y.min(pt.y);
+                max_x = max_x.max(pt.x);
+                max_y = max_y.max(pt.y);
+            }
+            let cw_max = pixmap.width() as i32;
+            let ch_max = pixmap.height() as i32;
+            let ox = (min_x.floor() as i32 - 4).clamp(0, cw_max.saturating_sub(1));
+            let oy = (min_y.floor() as i32 - 4).clamp(0, ch_max.saturating_sub(1));
+            let x1 = (max_x.ceil() as i32 + 4).clamp(ox + 1, cw_max);
+            let y1 = (max_y.ceil() as i32 + 4).clamp(oy + 1, ch_max);
+            let crop_w = (x1 - ox) as u32;
+            let crop_h = (y1 - oy) as u32;
+            let local_ts = cat_ts.post_translate(-(ox as f32), -(oy as f32));
+
+            let mut cpm = self
+                .pixmap
+                .take()
+                .filter(|pm| pm.width() == crop_w && pm.height() == crop_h)
+                .or_else(|| Pixmap::new(crop_w, crop_h));
+            if let Some(ref mut pm) = cpm {
+                pm.fill(tiny_skia::Color::TRANSPARENT);
+                self.local_masks.ensure_size(crop_w, crop_h);
+                if pose.white_sticker_outline {
+                    draw_ears(pm, &mut self.local_masks, head, spec, pose, local_ts, true);
+                    draw_maru_silhouette(
+                        pm,
+                        &mut self.local_masks,
+                        head,
+                        body,
+                        spec,
+                        pose,
+                        breath,
+                        local_ts,
+                        true,
+                    );
+                }
+                draw_ears(pm, &mut self.local_masks, head, spec, pose, local_ts, false);
+                draw_maru_silhouette(
+                    pm,
+                    &mut self.local_masks,
+                    head,
+                    body,
+                    spec,
+                    pose,
+                    breath,
+                    local_ts,
+                    false,
+                );
+                self.pixmap = cpm;
+                self.offset_x = ox;
+                self.offset_y = oy;
+                self.key = Some(want_key);
+            }
+        }
+
+        if let Some(cached) = self.pixmap.as_ref() {
+            blit_premultiplied_at(pixmap, cached, self.offset_x, self.offset_y);
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SleepingCatKey {
+    width: u32,
+    height: u32,
+    handedness: DeskHandedness,
+    white_outline: bool,
+    flip_horizontal: bool,
+    rotation_deg_10: i32,
+    breath_10: i32,
+    tail_sin_10: i32,
+    lie_20: i32,
+    music_20: i32,
+    music_phase_10: i32,
+}
+
+/// Offscreen cache for sleeping Maru layer when RGB marquee animates (Red-Line #3).
+#[derive(Default)]
+pub struct SleepingCatCache {
+    key: Option<SleepingCatKey>,
+    pixmap: Option<Pixmap>,
+}
+
+impl SleepingCatCache {
+    pub fn invalidate(&mut self) {
+        self.key = None;
+        self.pixmap = None;
+    }
+}
+
 /// Entry point rendering Maru + desk + effects in exact seated or scruff-drag Z-order.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_maru_scene(
     pixmap: &mut Pixmap,
     masks: &mut ScratchMasks,
     kb_cache: &mut KeyboardCache,
+    coat_cache: &mut BakedCoatCache,
+    sleep_cache: &mut SleepingCatCache,
     font: Option<&Font>,
+    text_cache: &mut GlyphTextCache,
     spec: &CatCharacterSpec,
     pose: &CatPose,
     theme: &DeskTheme,
@@ -2106,7 +2337,9 @@ pub fn draw_maru_scene(
     }
 
     if pose.scruff_drag > 0.005 {
-        draw_scruff_drag(pixmap, masks, kb_cache, font, spec, pose, theme, ts);
+        draw_scruff_drag(
+            pixmap, masks, kb_cache, font, text_cache, spec, pose, theme, ts,
+        );
         return;
     }
 
@@ -2139,8 +2372,82 @@ pub fn draw_maru_scene(
     // 1. Desk peripherals (behind cat)
     draw_mouse(pixmap, masks, pose, theme, ts);
     let allow_kb_cache = pose.rotation_deg.abs() <= 0.01 && !pose.flip_horizontal;
-    draw_keyboard(pixmap, kb_cache, font, pose, theme, ts, allow_kb_cache);
+    draw_keyboard(
+        pixmap,
+        kb_cache,
+        font,
+        text_cache,
+        pose,
+        theme,
+        ts,
+        allow_kb_cache,
+    );
 
+    // Red-Line #3: cache sleeping cat layer while deeply asleep so sleeping frames cost <0.4ms.
+    let can_cache_sleep = pose.sleepiness >= 0.90
+        && pose.dizzy_intensity < 0.01
+        && pose.yawn_amount < 0.01
+        && pose.tail_typing < 0.01
+        && !pose.left_paw_active
+        && !pose.right_paw_active;
+    if can_cache_sleep {
+        let want_key = SleepingCatKey {
+            width: pixmap.width(),
+            height: pixmap.height(),
+            handedness: pose.handedness,
+            white_outline: pose.white_sticker_outline,
+            flip_horizontal: pose.flip_horizontal,
+            rotation_deg_10: (pose.rotation_deg * 10.0).round() as i32,
+            breath_10: (breath * 10.0).round() as i32,
+            tail_sin_10: ((pose.tail_phase * 0.6).sin() * 10.0).round() as i32,
+            lie_20: (pose.lie_intensity * 20.0).round() as i32,
+            music_20: (pose.music_intensity * 20.0).round() as i32,
+            music_phase_10: if pose.music_intensity > 0.01 {
+                (pose.music_phase * 10.0).round() as i32
+            } else {
+                0
+            },
+        };
+        if sleep_cache.key.as_ref() != Some(&want_key) || sleep_cache.pixmap.is_none() {
+            let mut cached = sleep_cache
+                .pixmap
+                .take()
+                .filter(|pm| pm.width() == pixmap.width() && pm.height() == pixmap.height())
+                .or_else(|| Pixmap::new(pixmap.width(), pixmap.height()));
+            if let Some(ref mut cpm) = cached {
+                cpm.fill(tiny_skia::Color::TRANSPARENT);
+                draw_seated_cat_body(
+                    cpm, masks, coat_cache, seat, &head, &body, spec, pose, lie_s, breath, ts,
+                );
+                sleep_cache.pixmap = cached;
+                sleep_cache.key = Some(want_key);
+            }
+        }
+        if let Some(cached) = sleep_cache.pixmap.as_ref() {
+            blit_premultiplied_at(pixmap, cached, 0, 0);
+            return;
+        }
+    }
+
+    draw_seated_cat_body(
+        pixmap, masks, coat_cache, seat, &head, &body, spec, pose, lie_s, breath, ts,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_seated_cat_body(
+    pixmap: &mut Pixmap,
+    masks: &mut ScratchMasks,
+    coat_cache: &mut BakedCoatCache,
+    seat: Vec2,
+    head: &HeadCtx,
+    body: &BodyCtx,
+    spec: &CatCharacterSpec,
+    pose: &CatPose,
+    lie_s: f32,
+    breath: f32,
+    ts: Transform,
+) {
     // Optional dizzy slump transform around seat
     let mut cat_ts = ts;
     if pose.dizzy_intensity > 0.01 {
@@ -2156,15 +2463,11 @@ pub fn draw_maru_scene(
     let tail = compute_tail_curve(seat, spec, pose, lie_s);
     let tail_in_front = pose.tail_typing > 0.05 || lie_s >= 0.45;
 
-    // 2. Optional Pass 1: Unified white sticker outline
+    // 2. Optional Pass 1: Unified white sticker outline (ears + silhouette outline are baked in coat_cache!)
     if pose.white_sticker_outline {
         draw_tail(pixmap, masks, &tail, spec, cat_ts, true);
-        draw_ears(pixmap, masks, &head, spec, pose, cat_ts, true);
-        draw_maru_silhouette(
-            pixmap, masks, &head, &body, spec, pose, breath, cat_ts, true,
-        );
         draw_hind_foot(pixmap, masks, seat, spec, pose, cat_ts, true);
-        draw_front_paws(pixmap, masks, seat, &head, spec, pose, cat_ts, true);
+        draw_front_paws(pixmap, masks, seat, head, spec, pose, cat_ts, true);
     }
 
     // 3. Back tail
@@ -2172,28 +2475,116 @@ pub fn draw_maru_scene(
         draw_tail(pixmap, masks, &tail, spec, cat_ts, false);
     }
 
-    // 4. 3D Ears behind crown
-    draw_ears(pixmap, masks, &head, spec, pose, cat_ts, false);
-
-    // 5. Unified Silhouette + Maru Tabby Coat + Tucked Hind Paws
-    draw_maru_silhouette(
-        pixmap, masks, &head, &body, spec, pose, breath, cat_ts, false,
-    );
+    // 4 & 5. 3D Ears + Unified Silhouette + Maru Tabby Coat + Tucked Hind Paws (tight-cropped cache!)
+    coat_cache.draw_or_blit(pixmap, head, body, spec, pose, breath, cat_ts);
 
     // 6. 3rd-key Hind Foot
     draw_hind_foot(pixmap, masks, seat, spec, pose, cat_ts, false);
 
     // 7. Front Paws & Arms
-    draw_front_paws(pixmap, masks, seat, &head, spec, pose, cat_ts, false);
+    draw_front_paws(pixmap, masks, seat, head, spec, pose, cat_ts, false);
 
     // 8. 2.5D Head Features (Eyes, Terracotta Nose, Whiskers, Mouth)
-    draw_head_features(pixmap, masks, &head, spec, pose, cat_ts);
+    draw_head_features(pixmap, masks, head, spec, pose, cat_ts);
 
     // 9. Music Headphones
-    draw_music_headphones(pixmap, &head, pose, cat_ts);
+    draw_music_headphones(pixmap, head, pose, cat_ts);
 
     // 10. Front Tail (sleep curl or 4th-key typing)
     if tail_in_front {
         draw_tail(pixmap, masks, &tail, spec, cat_ts, false);
     }
+}
+
+/// Optional per-stage microsecond breakdown for performance profiling.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SceneProfileUs {
+    pub clear_us: f64,
+    pub mouse_us: f64,
+    pub kb_us: f64,
+    pub tail_us: f64,
+    pub ears_us: f64,
+    pub silhouette_us: f64,
+    pub paws_us: f64,
+    pub face_us: f64,
+    pub effects_us: f64,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn profile_seated_scene(
+    pixmap: &mut Pixmap,
+    masks: &mut ScratchMasks,
+    kb_cache: &mut KeyboardCache,
+    coat_cache: &mut BakedCoatCache,
+    font: Option<&Font>,
+    text_cache: &mut GlyphTextCache,
+    spec: &CatCharacterSpec,
+    pose: &CatPose,
+    theme: &DeskTheme,
+    base_transform: Transform,
+) -> SceneProfileUs {
+    use std::time::Instant;
+    let mut prof = SceneProfileUs::default();
+    let t0 = Instant::now();
+    pixmap.fill(tiny_skia::Color::TRANSPARENT);
+    prof.clear_us = t0.elapsed().as_secs_f64() * 1e6;
+
+    masks.ensure_size(pixmap.width(), pixmap.height());
+    let ts = base_transform;
+    let lie_s = smooth01(pose.lie_intensity);
+    let breath = pose.breathing_offset();
+    let seat_base = pose.handedness.seat_anchor();
+    let seat = Vec2::new(seat_base.x + pose.body_shift_x, seat_base.y + lie_s * 10.0);
+    let head_center = Vec2::new(
+        seat.x + pose.body_tilt * 36.0 + pose.head_yaw * HEAD_SHIFT_PER_YAW - lie_s * 4.0,
+        HEAD_REST_Y + pose.head_offset_y + pose.head_pitch * 4.8 + breath * 1.1 + lie_s * 58.0,
+    );
+    let head = HeadCtx {
+        center: head_center,
+        yaw_rad: pose.head_yaw * YAW_PER_UNIT,
+        pitch_rad: pose.head_pitch * PITCH_PER_UNIT,
+        tilt: pose.head_tilt,
+        scale: spec.proportions.head_scale,
+    };
+    let body = BodyCtx {
+        seat,
+        width: spec.proportions.body_width,
+        squash: pose.body_squash,
+        lie: pose.lie_intensity,
+        tilt: pose.body_tilt,
+    };
+    let tail = compute_tail_curve(seat, spec, pose, lie_s);
+
+    let t = Instant::now();
+    draw_mouse(pixmap, masks, pose, theme, ts);
+    prof.mouse_us = t.elapsed().as_secs_f64() * 1e6;
+
+    let t = Instant::now();
+    draw_keyboard(pixmap, kb_cache, font, text_cache, pose, theme, ts, true);
+    prof.kb_us = t.elapsed().as_secs_f64() * 1e6;
+
+    let t = Instant::now();
+    draw_tail(pixmap, masks, &tail, spec, ts, false);
+    prof.tail_us = t.elapsed().as_secs_f64() * 1e6;
+
+    let t = Instant::now();
+    coat_cache.draw_or_blit(pixmap, &head, &body, spec, pose, breath, ts);
+    prof.silhouette_us = t.elapsed().as_secs_f64() * 1e6;
+
+    let t = Instant::now();
+    draw_hind_foot(pixmap, masks, seat, spec, pose, ts, false);
+    draw_front_paws(pixmap, masks, seat, &head, spec, pose, ts, false);
+    prof.paws_us = t.elapsed().as_secs_f64() * 1e6;
+
+    let t = Instant::now();
+    draw_head_features(pixmap, masks, &head, spec, pose, ts);
+    draw_music_headphones(pixmap, &head, pose, ts);
+    prof.face_us = t.elapsed().as_secs_f64() * 1e6;
+
+    let t = Instant::now();
+    crate::effects::draw_floating_pills(pixmap, font, text_cache, pose, theme, ts);
+    crate::effects::draw_particles(pixmap, font, text_cache, pose, spec, ts);
+    prof.effects_us = t.elapsed().as_secs_f64() * 1e6;
+
+    prof
 }

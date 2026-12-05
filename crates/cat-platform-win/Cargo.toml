@@ -8,6 +8,7 @@ license.workspace = true
 cat-rig.workspace = true
 cat-character.workspace = true
 cat-input-state.workspace = true
+cat-physics.workspace = true
 cat-renderer.workspace = true
 tiny-skia.workspace = true
 serde.workspace = true

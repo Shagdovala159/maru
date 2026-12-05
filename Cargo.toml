@@ -4,6 +4,7 @@ members = [
     "crates/cat-rig",
     "crates/cat-character",
     "crates/cat-input-state",
+    "crates/cat-physics",
     "crates/cat-renderer",
     "crates/cat-preview",
     "crates/cat-platform-win",
@@ -19,6 +20,7 @@ license = "MIT"
 cat-rig = { path = "crates/cat-rig" }
 cat-character = { path = "crates/cat-character" }
 cat-input-state = { path = "crates/cat-input-state" }
+cat-physics = { path = "crates/cat-physics" }
 cat-renderer = { path = "crates/cat-renderer" }
 cat-platform-win = { path = "crates/cat-platform-win" }
 serde = { version = "1", features = ["derive"] }

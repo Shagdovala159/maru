@@ -63,7 +63,9 @@ pub struct CatPose {
     pub yawn_amount: f32,
     pub anger_intensity: f32,
     pub dizzy_intensity: f32,
+    pub dizzy_phase: f32,
     pub scruff_dizzy_intensity: f32,
+    pub cozy_smile_intensity: f32,
     pub password_focused: bool,
 
     // Scruff drag ("long cat")
@@ -81,6 +83,8 @@ pub struct CatPose {
     pub tail_phase: f32,
     pub tail_typing: f32,
     pub tail_tip_target: Vec2,
+    pub tail_flick: Vec2,
+    pub tail_curl: f32,
     pub tail_agility: f32,
 
     // Front & hind limbs (viewer-left = left_paw, viewer-right = right_paw)
@@ -145,7 +149,9 @@ impl Default for CatPose {
             yawn_amount: 0.0,
             anger_intensity: 0.0,
             dizzy_intensity: 0.0,
+            dizzy_phase: 0.0,
             scruff_dizzy_intensity: 0.0,
+            cozy_smile_intensity: 0.0,
             password_focused: false,
             scruff_drag: 0.0,
             scruff_swing: 0.0,
@@ -157,6 +163,8 @@ impl Default for CatPose {
             tail_phase: 0.5,
             tail_typing: 0.0,
             tail_tip_target: Vec2::new(275.0, 196.0),
+            tail_flick: Vec2::ZERO,
+            tail_curl: 0.0,
             tail_agility: 0.0,
             left_paw: handedness.left_paw_rest(),
             right_paw: handedness.right_paw_rest(),
@@ -202,7 +210,7 @@ impl CatPose {
 
     #[inline]
     pub fn is_happy_closed_eyes(&self) -> bool {
-        self.password_focused || self.pet_head_intensity > 0.45
+        self.password_focused || self.pet_head_intensity > 0.45 || self.cozy_smile_intensity > 0.35
     }
 
     #[inline]

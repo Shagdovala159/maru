@@ -1,15 +1,12 @@
 use crate::draw_helpers::{
-    ScratchMasks, draw_text_centered, ellipse_path, hsv_to_rgba8, polygon_path, polyline_path,
-    round_stroke, rounded_rect_path, solid_paint, to_color,
+    GlyphTextCache, ScratchMasks, blit_premultiplied_at, draw_text_centered, ellipse_path,
+    hsv_to_rgba8, polygon_path, polyline_path, round_stroke, rounded_rect_path, solid_paint,
 };
 use crate::pose::CatPose;
 use cat_character::{DeskTheme, Rgba8};
 use cat_rig::{DeskHandedness, KeyboardLayout, PhysicalKey, Vec2, VisualKeycap};
 use fontdue::Font;
-use tiny_skia::{
-    FillRule, GradientStop, Paint, PathBuilder, Pixmap, Point, RadialGradient, SpreadMode,
-    Transform,
-};
+use tiny_skia::{FillRule, PathBuilder, Pixmap, Transform};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct KeyboardCacheKey {
@@ -22,17 +19,22 @@ struct KeyboardCacheKey {
     height: u32,
 }
 
-/// Offscreen cache for the idle 3D mechanical keyboard chassis, resting keycaps, and legends.
+/// Tight-cropped offscreen cache for the idle 3D mechanical keyboard chassis, resting keycaps,
+/// and legends — blits only the ~18% keyboard footprint instead of the full canvas!
 #[derive(Default)]
 pub struct KeyboardCache {
     key: Option<KeyboardCacheKey>,
     pixmap: Option<Pixmap>,
+    offset_x: i32,
+    offset_y: i32,
 }
 
 impl KeyboardCache {
     pub fn invalidate(&mut self) {
         self.key = None;
         self.pixmap = None;
+        self.offset_x = 0;
+        self.offset_y = 0;
     }
 }
 
@@ -63,6 +65,7 @@ fn keycap_shades(fill: Rgba8) -> KeycapShades {
 fn draw_keycap(
     pixmap: &mut Pixmap,
     font: Option<&Font>,
+    text_cache: &mut GlyphTextCache,
     cap: VisualKeycap,
     theme: &DeskTheme,
     handedness: DeskHandedness,
@@ -255,27 +258,58 @@ fn draw_keycap(
             } else {
                 std::f32::consts::PI + 0.052
             };
-            draw_text_centered(pixmap, font, label, center, px, ink, rot, transform);
+            draw_text_centered(
+                pixmap, font, text_cache, label, center, px, ink, rot, transform,
+            );
         }
     }
 }
 
-fn render_static_keyboard_pixmap(
-    w: u32,
-    h: u32,
+#[allow(clippy::too_many_arguments)]
+fn render_static_keyboard_cropped(
+    canvas_w: u32,
+    canvas_h: u32,
     font: Option<&Font>,
+    text_cache: &mut GlyphTextCache,
     theme: &DeskTheme,
     handedness: DeskHandedness,
     level: bool,
     transform: Transform,
-) -> Option<Pixmap> {
-    let mut pm = Pixmap::new(w, h)?;
+) -> Option<(Pixmap, i32, i32)> {
     let depth = 6.0_f32;
-
     let d_tl = KeyboardLayout::screen_quad_point(-0.015, -0.05, handedness, level);
     let d_tr = KeyboardLayout::screen_quad_point(1.015, -0.05, handedness, level);
     let d_br = KeyboardLayout::screen_quad_point(1.020, 1.05, handedness, level);
     let d_bl = KeyboardLayout::screen_quad_point(-0.020, 1.05, handedness, level);
+
+    // Compute tight pixel bounding box around the keyboard chassis + shadow
+    let corners = [
+        d_tl + Vec2::new(-4.0, -4.0),
+        d_tr + Vec2::new(4.0, -4.0),
+        d_br + Vec2::new(5.0, depth + 6.0),
+        d_bl + Vec2::new(-5.0, depth + 6.0),
+    ];
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for c in corners {
+        let mut pt = tiny_skia::Point::from_xy(c.x, c.y);
+        transform.map_point(&mut pt);
+        min_x = min_x.min(pt.x);
+        min_y = min_y.min(pt.y);
+        max_x = max_x.max(pt.x);
+        max_y = max_y.max(pt.y);
+    }
+    let ox = (min_x.floor() as i32 - 2).clamp(0, canvas_w as i32);
+    let oy = (min_y.floor() as i32 - 2).clamp(0, canvas_h as i32);
+    let x1 = (max_x.ceil() as i32 + 2).clamp(ox + 1, canvas_w as i32);
+    let y1 = (max_y.ceil() as i32 + 2).clamp(oy + 1, canvas_h as i32);
+    let crop_w = (x1 - ox) as u32;
+    let crop_h = (y1 - oy) as u32;
+    let local_ts = transform.post_translate(-(ox as f32), -(oy as f32));
+
+    let mut pm = Pixmap::new(crop_w, crop_h)?;
 
     // 1. Soft desk drop shadow
     let sh_pts = [
@@ -289,7 +323,7 @@ fn render_static_keyboard_pixmap(
             &sh_path,
             &solid_paint(Rgba8::rgba(0, 0, 0, 56)),
             FillRule::Winding,
-            transform,
+            local_ts,
             None,
         );
     }
@@ -308,14 +342,14 @@ fn render_static_keyboard_pixmap(
             &base_path,
             &solid_paint(theme.kb_base),
             FillRule::Winding,
-            transform,
+            local_ts,
             None,
         );
         pm.stroke_path(
             &base_path,
             &solid_paint(theme.kb_base.blend(Rgba8::rgb(0, 0, 0), 0.35)),
             &round_stroke(1.4),
-            transform,
+            local_ts,
             None,
         );
     }
@@ -326,16 +360,17 @@ fn render_static_keyboard_pixmap(
             &deck_path,
             &solid_paint(theme.kb_deck),
             FillRule::Winding,
-            transform,
+            local_ts,
             None,
         );
     }
 
     // 4. All resting keycaps
-    for cap in KeyboardLayout::keycaps() {
+    for &cap in KeyboardLayout::keycaps() {
         draw_keycap(
             &mut pm,
             font,
+            text_cache,
             cap,
             theme,
             handedness,
@@ -343,18 +378,20 @@ fn render_static_keyboard_pixmap(
             0.0,
             0.0,
             Rgba8::rgb(255, 255, 255),
-            transform,
+            local_ts,
         );
     }
 
-    Some(pm)
+    Some((pm, ox, oy))
 }
 
-/// Draws the 65% mechanical keyboard using the static offscreen cache + dynamic pressed keycaps & optional RGB marquee.
+/// Draws the 65% mechanical keyboard using the tight-cropped static offscreen cache + dynamic pressed keycaps & optional RGB marquee.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_keyboard(
     pixmap: &mut Pixmap,
     cache: &mut KeyboardCache,
     font: Option<&Font>,
+    text_cache: &mut GlyphTextCache,
     pose: &CatPose,
     theme: &DeskTheme,
     transform: Transform,
@@ -372,41 +409,41 @@ pub fn draw_keyboard(
             width: pixmap.width(),
             height: pixmap.height(),
         };
-        if cache.key.as_ref() != Some(&want_key) || cache.pixmap.is_none() {
-            cache.pixmap = render_static_keyboard_pixmap(
+        if (cache.key.as_ref() != Some(&want_key) || cache.pixmap.is_none())
+            && let Some((pm, ox, oy)) = render_static_keyboard_cropped(
                 pixmap.width(),
                 pixmap.height(),
                 font,
+                text_cache,
                 theme,
                 pose.handedness,
                 pose.level_keyboard,
                 transform,
-            );
+            )
+        {
+            cache.pixmap = Some(pm);
+            cache.offset_x = ox;
+            cache.offset_y = oy;
             cache.key = Some(want_key);
         }
         if let Some(cached) = cache.pixmap.as_ref() {
-            let paint = tiny_skia::PixmapPaint {
-                opacity: 1.0,
-                blend_mode: tiny_skia::BlendMode::SourceOver,
-                quality: tiny_skia::FilterQuality::Nearest,
-            };
-            pixmap.draw_pixmap(0, 0, cached.as_ref(), &paint, Transform::identity(), None);
+            blit_premultiplied_at(pixmap, cached, cache.offset_x, cache.offset_y);
         }
-    } else if let Some(direct) = render_static_keyboard_pixmap(
+    } else if let Some((direct, ox, oy)) = render_static_keyboard_cropped(
         pixmap.width(),
         pixmap.height(),
         font,
+        text_cache,
         theme,
         pose.handedness,
         pose.level_keyboard,
         transform,
     ) {
-        let paint = tiny_skia::PixmapPaint {
-            opacity: 1.0,
-            blend_mode: tiny_skia::BlendMode::SourceOver,
-            quality: tiny_skia::FilterQuality::Nearest,
-        };
-        pixmap.draw_pixmap(0, 0, direct.as_ref(), &paint, Transform::identity(), None);
+        blit_premultiplied_at(pixmap, &direct, ox, oy);
+    }
+
+    if pose.key_glows.is_empty() && !pose.marquee_enabled {
+        return;
     }
 
     // Dynamic pass: optional RGB marquee wave + pressed/glowing keycaps + glow halos
@@ -417,7 +454,7 @@ pub fn draw_keyboard(
     let diag = d_br - d_tl;
     let diag_len2 = (diag.x * diag.x + diag.y * diag.y).max(1.0);
 
-    for cap in &caps {
+    for &cap in caps {
         let mut press_glow = pose.key_glows.get(&cap.key).copied().unwrap_or(0.0);
         if press_glow < 1.0 && !pose.key_glows.is_empty() {
             for (&k, &g) in &pose.key_glows {
@@ -447,7 +484,8 @@ pub fn draw_keyboard(
             draw_keycap(
                 pixmap,
                 font,
-                *cap,
+                text_cache,
+                cap,
                 theme,
                 pose.handedness,
                 pose.level_keyboard,
@@ -459,9 +497,20 @@ pub fn draw_keyboard(
         }
     }
 
-    // Soft radial emissive halos over actively pressed keys
-    for cap in &caps {
-        let glow = pose.key_glows.get(&cap.key).copied().unwrap_or(0.0);
+    if pose.key_glows.is_empty() {
+        return;
+    }
+
+    // Soft 2-ring emissive halos over actively pressed keys (fast zero-sqrt soft bloom!)
+    for &cap in caps {
+        let mut glow = pose.key_glows.get(&cap.key).copied().unwrap_or(0.0);
+        if glow < 1.0 {
+            for (&k, &g) in &pose.key_glows {
+                if k.visual_key() == cap.key && g > glow {
+                    glow = g;
+                }
+            }
+        }
         if glow <= 0.05 {
             continue;
         }
@@ -471,29 +520,24 @@ pub fn draw_keyboard(
             pose.handedness,
             pose.level_keyboard,
         );
-        let r = 13.0 + 5.0 * glow;
-        let Some(halo_path) = ellipse_path(c.x, c.y, r, r * 0.72) else {
-            continue;
-        };
-        let center_col = to_color(theme.key_press_glow.with_alpha((96.0 * glow) as u8));
-        let edge_col = to_color(theme.key_press_glow.with_alpha(0));
-        if let Some(shader) = RadialGradient::new(
-            Point::from_xy(c.x, c.y),
-            Point::from_xy(c.x, c.y),
-            r,
-            vec![
-                GradientStop::new(0.0, center_col),
-                GradientStop::new(1.0, edge_col),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            let paint = Paint {
-                shader,
-                anti_alias: true,
-                ..Paint::default()
-            };
-            pixmap.fill_path(&halo_path, &paint, FillRule::Winding, transform, None);
+        let r = 12.0 + 4.5 * glow;
+        if let Some(outer) = ellipse_path(c.x, c.y, r, r * 0.72) {
+            pixmap.fill_path(
+                &outer,
+                &solid_paint(theme.key_press_glow.with_alpha((32.0 * glow) as u8)),
+                FillRule::Winding,
+                transform,
+                None,
+            );
+        }
+        if let Some(inner) = ellipse_path(c.x, c.y, r * 0.56, r * 0.40) {
+            pixmap.fill_path(
+                &inner,
+                &solid_paint(theme.key_press_glow.with_alpha((52.0 * glow) as u8)),
+                FillRule::Winding,
+                transform,
+                None,
+            );
         }
     }
 }
@@ -557,7 +601,7 @@ pub fn draw_mouse(
                 &solid_paint(glow),
                 FillRule::Winding,
                 mouse_ts,
-                masks.secondary.as_ref(),
+                masks.secondary_mask(),
             );
         }
         if pose.mouse_press_right > 0.03
@@ -572,7 +616,7 @@ pub fn draw_mouse(
                 &solid_paint(glow),
                 FillRule::Winding,
                 mouse_ts,
-                masks.secondary.as_ref(),
+                masks.secondary_mask(),
             );
         }
     }

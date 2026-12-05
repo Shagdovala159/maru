@@ -6,13 +6,15 @@ mod effects;
 mod maru;
 pub mod pose;
 
+pub use maru::SceneProfileUs;
 pub use pose::{CatPose, FloatingPill, Particle, ParticleKind};
 
 use cat_character::{CatCharacterSpec, DeskTheme};
 use cat_rig::{CANVAS_HEIGHT, CANVAS_WIDTH, HEAD_REST_Y, HEAD_SHIFT_PER_YAW, Vec2};
 use desk::KeyboardCache;
-use draw_helpers::ScratchMasks;
+use draw_helpers::{GlyphTextCache, ScratchMasks};
 use fontdue::{Font, FontSettings};
+use maru::{BakedCoatCache, SleepingCatCache};
 use tiny_skia::{Color, Pixmap, Transform};
 
 /// Geometric hit-test zone in cat-local logical `360x320` space.
@@ -25,7 +27,10 @@ pub enum CatHitZone {
 
 pub struct CatRenderer {
     font: Option<Font>,
+    text_cache: GlyphTextCache,
     keyboard_cache: KeyboardCache,
+    coat_cache: BakedCoatCache,
+    sleep_cache: SleepingCatCache,
     scratch_masks: ScratchMasks,
 }
 
@@ -39,17 +44,27 @@ impl CatRenderer {
     /// Creates a new renderer. Pass TTF/OTF bytes (e.g., Segoe UI Bold or SF Pro Bold)
     /// for crisp antialiased keycap legends and floating keycap pills.
     pub fn new(font_bytes: Option<&[u8]>) -> Self {
-        let font =
-            font_bytes.and_then(|bytes| Font::from_bytes(bytes, FontSettings::default()).ok());
+        let settings = FontSettings {
+            collection_index: 0,
+            scale: 20.0,
+            load_substitutions: false,
+        };
+        let font = font_bytes.and_then(|bytes| Font::from_bytes(bytes, settings).ok());
         Self {
             font,
+            text_cache: GlyphTextCache::default(),
             keyboard_cache: KeyboardCache::default(),
+            coat_cache: BakedCoatCache::default(),
+            sleep_cache: SleepingCatCache::default(),
             scratch_masks: ScratchMasks::default(),
         }
     }
 
     pub fn invalidate_caches(&mut self) {
         self.keyboard_cache.invalidate();
+        self.coat_cache.invalidate();
+        self.sleep_cache.invalidate();
+        self.text_cache.clear();
     }
 
     /// Maps a point in unflipped `360x320` canvas coordinates into cat-local coordinates
@@ -148,37 +163,62 @@ impl CatRenderer {
         pixmap.fill(clear_color.unwrap_or(Color::TRANSPARENT));
         let sx = (pixmap.width() as f32) / CANVAS_WIDTH;
         let sy = (pixmap.height() as f32) / CANVAS_HEIGHT;
-        let mut base_ts = Transform::from_scale(sx, sy);
-
-        if pose.rotation_deg.abs() > 0.01 {
-            let cx = CANVAS_WIDTH * 0.5;
-            let cy = CANVAS_HEIGHT * 0.5;
-            let rad = pose.rotation_deg.to_radians();
-            let fit = (1.0 - rad.sin().abs() * 0.14).max(0.5);
-            let rot = Transform::from_translate(-cx, -cy)
-                .post_scale(fit, fit)
-                .post_rotate(pose.rotation_deg)
-                .post_translate(cx, cy);
-            base_ts = base_ts.pre_concat(rot);
-        }
-        if pose.flip_horizontal {
-            let flip = Transform::from_scale(-1.0, 1.0).post_translate(CANVAS_WIDTH, 0.0);
-            base_ts = base_ts.pre_concat(flip);
-        }
+        let base_ts = Transform::from_scale(sx, sy);
 
         maru::draw_maru_scene(
             pixmap,
             &mut self.scratch_masks,
             &mut self.keyboard_cache,
+            &mut self.coat_cache,
+            &mut self.sleep_cache,
             self.font.as_ref(),
+            &mut self.text_cache,
             spec,
             pose,
             theme,
             base_ts,
         );
 
-        effects::draw_floating_pills(pixmap, self.font.as_ref(), pose, theme, base_ts);
-        effects::draw_particles(pixmap, self.font.as_ref(), pose, spec, base_ts);
+        effects::draw_floating_pills(
+            pixmap,
+            self.font.as_ref(),
+            &mut self.text_cache,
+            pose,
+            theme,
+            base_ts,
+        );
+        effects::draw_particles(
+            pixmap,
+            self.font.as_ref(),
+            &mut self.text_cache,
+            pose,
+            spec,
+            base_ts,
+        );
+    }
+
+    /// Profiles each render stage (microseconds) for a seated pose.
+    pub fn profile_seated(
+        &mut self,
+        pose: &CatPose,
+        spec: &CatCharacterSpec,
+        theme: &DeskTheme,
+        pixmap: &mut Pixmap,
+    ) -> SceneProfileUs {
+        let sx = (pixmap.width() as f32) / CANVAS_WIDTH;
+        let sy = (pixmap.height() as f32) / CANVAS_HEIGHT;
+        maru::profile_seated_scene(
+            pixmap,
+            &mut self.scratch_masks,
+            &mut self.keyboard_cache,
+            &mut self.coat_cache,
+            self.font.as_ref(),
+            &mut self.text_cache,
+            spec,
+            pose,
+            theme,
+            Transform::from_scale(sx, sy),
+        )
     }
 
     /// Convenience helper that allocates a `Pixmap` at `scale` (e.g., `2.0` -> `720x640`) and renders into it.

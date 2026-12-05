@@ -1,5 +1,5 @@
 use crate::draw_helpers::{
-    draw_text_centered, ellipse_path, round_stroke, rounded_rect_path, solid_paint,
+    GlyphTextCache, draw_text_centered, ellipse_path, round_stroke, rounded_rect_path, solid_paint,
 };
 use crate::pose::{CatPose, ParticleKind};
 use cat_character::{CatCharacterSpec, DeskTheme, Rgba8};
@@ -11,6 +11,7 @@ use tiny_skia::{FillRule, PathBuilder, Pixmap, Transform};
 pub fn draw_floating_pills(
     pixmap: &mut Pixmap,
     font: Option<&Font>,
+    text_cache: &mut GlyphTextCache,
     pose: &CatPose,
     theme: &DeskTheme,
     transform: Transform,
@@ -77,6 +78,7 @@ pub fn draw_floating_pills(
         draw_text_centered(
             pixmap,
             font,
+            text_cache,
             &pill.label,
             Vec2::new(0.0, 0.2),
             font_px,
@@ -91,6 +93,7 @@ pub fn draw_floating_pills(
 pub fn draw_particles(
     pixmap: &mut Pixmap,
     font: Option<&Font>,
+    text_cache: &mut GlyphTextCache,
     pose: &CatPose,
     spec: &CatCharacterSpec,
     transform: Transform,
@@ -131,6 +134,7 @@ pub fn draw_particles(
                 draw_text_centered(
                     pixmap,
                     font,
+                    text_cache,
                     "z",
                     p.pos,
                     px,
@@ -143,14 +147,20 @@ pub fn draw_particles(
     }
 
     // Orbiting golden dizzy stars (always upright!)
-    if pose.dizzy_intensity > 0.10 {
+    let effective_dizzy = pose.dizzy_intensity.max(pose.scruff_dizzy_intensity);
+    if effective_dizzy > 0.10 {
         let head_top = Vec2::new(
             pose.handedness.seat_anchor().x + pose.body_shift_x,
             82.0 + pose.head_offset_y,
         );
-        let a = ((pose.dizzy_intensity * 2.0).min(1.0) * 235.0) as u8;
+        let a = ((effective_dizzy * 2.0).min(1.0) * 235.0) as u8;
+        let phase = if pose.dizzy_phase.abs() > 1e-4 {
+            pose.dizzy_phase * 0.56
+        } else {
+            pose.time * 4.2
+        };
         for i in 0..3 {
-            let ang = pose.time * 4.2 + (i as f32) * (std::f32::consts::TAU / 3.0);
+            let ang = phase + (i as f32) * (std::f32::consts::TAU / 3.0);
             let pos = Vec2::new(head_top.x + ang.cos() * 26.0, head_top.y + ang.sin() * 6.5);
             if let Some(dot) = ellipse_path(pos.x, pos.y, 3.2, 3.2) {
                 pixmap.fill_path(

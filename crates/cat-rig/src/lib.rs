@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::ops::{Add, Mul, Sub};
+use std::sync::OnceLock;
 
 pub const CANVAS_WIDTH: f32 = 360.0;
 pub const CANVAS_HEIGHT: f32 = 320.0;
@@ -734,7 +735,12 @@ impl VisualKeycap {
 pub struct KeyboardLayout;
 
 impl KeyboardLayout {
-    pub fn keycaps() -> Vec<VisualKeycap> {
+    pub fn keycaps() -> &'static [VisualKeycap] {
+        static CAPS: OnceLock<Vec<VisualKeycap>> = OnceLock::new();
+        CAPS.get_or_init(Self::build_keycaps).as_slice()
+    }
+
+    fn build_keycaps() -> Vec<VisualKeycap> {
         use PhysicalKey::*;
         let rows: &[&[(PhysicalKey, f32, bool)]] = &[
             // Row 0 (Esc accent -> bottom-right when facing cat)
@@ -872,7 +878,7 @@ impl KeyboardLayout {
 
     pub fn canvas_point_for_key(key: PhysicalKey, handedness: DeskHandedness, level: bool) -> Vec2 {
         let visual = key.visual_key();
-        for cap in Self::keycaps() {
+        for &cap in Self::keycaps() {
             if cap.key == visual {
                 let c = cap.normalized_center();
                 return Self::canvas_point(c.x, c.y, handedness, level);

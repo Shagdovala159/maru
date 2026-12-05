@@ -1,0 +1,12 @@
+[package]
+name = "cat-physics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cat-rig.workspace = true
+cat-character.workspace = true
+cat-input-state.workspace = true
+cat-renderer.workspace = true
+serde.workspace = true

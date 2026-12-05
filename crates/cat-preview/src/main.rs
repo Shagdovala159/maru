@@ -259,4 +259,31 @@ fn main() {
         "Benchmark (720x640 @ 2x DPI, warm cache): {:.2} ms/frame",
         avg_ms
     );
+
+    let mut sum = cat_renderer::SceneProfileUs::default();
+    for _ in 0..iters {
+        let p = renderer.profile_seated(bench_pose, &spec, bench_theme, &mut bench_pm);
+        sum.clear_us += p.clear_us;
+        sum.mouse_us += p.mouse_us;
+        sum.kb_us += p.kb_us;
+        sum.tail_us += p.tail_us;
+        sum.ears_us += p.ears_us;
+        sum.silhouette_us += p.silhouette_us;
+        sum.paws_us += p.paws_us;
+        sum.face_us += p.face_us;
+        sum.effects_us += p.effects_us;
+    }
+    let n = iters as f64;
+    println!(
+        "Breakdown (ms): clear={:.2} mouse={:.2} kb={:.2} tail={:.2} ears={:.2} sil={:.2} paws={:.2} face={:.2} fx={:.2}",
+        sum.clear_us / n / 1000.0,
+        sum.mouse_us / n / 1000.0,
+        sum.kb_us / n / 1000.0,
+        sum.tail_us / n / 1000.0,
+        sum.ears_us / n / 1000.0,
+        sum.silhouette_us / n / 1000.0,
+        sum.paws_us / n / 1000.0,
+        sum.face_us / n / 1000.0,
+        sum.effects_us / n / 1000.0,
+    );
 }

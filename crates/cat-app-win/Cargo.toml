@@ -12,6 +12,7 @@ path = "src/main.rs"
 cat-rig.workspace = true
 cat-character.workspace = true
 cat-input-state.workspace = true
+cat-physics.workspace = true
 cat-renderer.workspace = true
 cat-platform-win.workspace = true
 tiny-skia.workspace = true

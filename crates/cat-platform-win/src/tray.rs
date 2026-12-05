@@ -19,8 +19,9 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, HICON, HMENU,
-    ICONINFO, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SetForegroundWindow,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP,
+    ICONINFO, MF_CHECKED, MF_DISABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
+    SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TrackPopupMenu, WM_APP,
 };
 use windows::core::PCWSTR;
 
@@ -42,6 +43,13 @@ pub enum MenuCommand {
     ToggleMarquee = 1010,
     ToggleWhiteOutline = 1011,
     ToggleTuckPaw = 1012,
+    ToggleAlwaysHunt = 1013,
+    ToggleFootEasterEgg = 1014,
+    ToggleTailEasterEgg = 1015,
+    TogglePetInteraction = 1016,
+    ToggleEnableAnger = 1017,
+    ToggleCozyAppreciation = 1018,
+    ToggleDragAnimation = 1019,
     ThemeCozyCreamLime = 1020,
     ThemePastelMint = 1021,
     ThemeMidnightNavy = 1022,
@@ -72,6 +80,13 @@ impl MenuCommand {
             1010 => Some(Self::ToggleMarquee),
             1011 => Some(Self::ToggleWhiteOutline),
             1012 => Some(Self::ToggleTuckPaw),
+            1013 => Some(Self::ToggleAlwaysHunt),
+            1014 => Some(Self::ToggleFootEasterEgg),
+            1015 => Some(Self::ToggleTailEasterEgg),
+            1016 => Some(Self::TogglePetInteraction),
+            1017 => Some(Self::ToggleEnableAnger),
+            1018 => Some(Self::ToggleCozyAppreciation),
+            1019 => Some(Self::ToggleDragAnimation),
             1020 => Some(Self::ThemeCozyCreamLime),
             1021 => Some(Self::ThemePastelMint),
             1022 => Some(Self::ThemeMidnightNavy),
@@ -412,6 +427,18 @@ fn append_sep(menu: HMENU) {
     }
 }
 
+fn append_disabled_header(menu: HMENU, label: &str) {
+    let w = wide_null(label);
+    unsafe {
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | MF_DISABLED | MF_GRAYED,
+            0,
+            PCWSTR(w.as_ptr()),
+        );
+    }
+}
+
 /// Shows the native Win32 popup menu owned by `menu_owner_hwnd` and returns the selected command.
 pub fn show_context_menu(
     menu_owner_hwnd: HWND,
@@ -419,11 +446,19 @@ pub fn show_context_menu(
     cfg: &AppConfig,
     is_visible: bool,
     is_elevated: bool,
+    today_keys: u64,
+    total_pets: u64,
 ) -> Option<MenuCommand> {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return None;
         };
+
+        append_disabled_header(
+            menu,
+            &format!("Maru  |  Today: {today_keys} keys  |  Pets: {total_pets}"),
+        );
+        append_sep(menu);
 
         append_item(
             menu,
@@ -500,6 +535,54 @@ pub fn show_context_menu(
             cfg.white_sticker_outline,
         );
         append_sep(menu);
+
+        // Behavior submenu (Phase 3 physics & emotions!)
+        if let Ok(beh_menu) = CreatePopupMenu() {
+            append_item(
+                beh_menu,
+                MenuCommand::ToggleAlwaysHunt,
+                "Always Hunt (Boba Eyes)",
+                cfg.always_hunt,
+            );
+            append_item(
+                beh_menu,
+                MenuCommand::ToggleFootEasterEgg,
+                "3rd-Key Hind Paw (NKRO)",
+                cfg.foot_easter_egg,
+            );
+            append_item(
+                beh_menu,
+                MenuCommand::ToggleTailEasterEgg,
+                "4th-Key Tail Typing (NKRO)",
+                cfg.tail_easter_egg,
+            );
+            append_item(
+                beh_menu,
+                MenuCommand::TogglePetInteraction,
+                "Petting & Yellow Hearts",
+                cfg.pet_interaction,
+            );
+            append_item(
+                beh_menu,
+                MenuCommand::ToggleEnableAnger,
+                "Episodic Anger (>= 260 KPM)",
+                cfg.enable_anger,
+            );
+            append_item(
+                beh_menu,
+                MenuCommand::ToggleCozyAppreciation,
+                "Cozy Smile (Every 500 Keys)",
+                cfg.cozy_appreciation,
+            );
+            append_item(
+                beh_menu,
+                MenuCommand::ToggleDragAnimation,
+                "Scruff Drag Animation",
+                cfg.enable_drag_animation,
+            );
+            let label = wide_null("Behavior");
+            let _ = AppendMenuW(menu, MF_POPUP, beh_menu.0 as usize, PCWSTR(label.as_ptr()));
+        }
 
         // Desk Theme submenu
         if let Ok(theme_menu) = CreatePopupMenu() {

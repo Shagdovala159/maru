@@ -1,6 +1,7 @@
 //! Persisted configuration (`config.toml`) with atomic save and Red-Line #10 startup safety.
 
 use cat_character::DeskTheme;
+use cat_physics::PhysicsConfig;
 use cat_rig::DeskHandedness;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -24,6 +25,14 @@ pub struct AppConfig {
     pub marquee_enabled: bool,
     pub white_sticker_outline: bool,
     pub cozy_tuck_paw: bool,
+    pub cozy_appreciation: bool,
+    pub foot_easter_egg: bool,
+    pub tail_easter_egg: bool,
+    pub pet_interaction: bool,
+    pub enable_anger: bool,
+    pub enable_drag_animation: bool,
+    pub always_hunt: bool,
+    pub auto_headphones_on_music: bool,
     pub theme: DeskTheme,
 }
 
@@ -45,12 +54,42 @@ impl Default for AppConfig {
             marquee_enabled: false,
             white_sticker_outline: false,
             cozy_tuck_paw: true,
+            cozy_appreciation: true,
+            foot_easter_egg: true,
+            tail_easter_egg: true,
+            pet_interaction: true,
+            enable_anger: true,
+            enable_drag_animation: true,
+            always_hunt: false,
+            auto_headphones_on_music: true,
             theme: DeskTheme::cozy_cream_lime(),
         }
     }
 }
 
 impl AppConfig {
+    pub fn to_physics_config(&self) -> PhysicsConfig {
+        PhysicsConfig {
+            handedness: self.handedness,
+            level_keyboard: self.level_keyboard,
+            white_sticker_outline: self.white_sticker_outline,
+            flip_horizontal: self.flip_horizontal,
+            rotation_deg: self.rotation_deg,
+            show_key_pills: self.show_key_pills,
+            show_mouse_pills: self.show_mouse_pills,
+            marquee_enabled: self.marquee_enabled,
+            cozy_tuck_paw: self.cozy_tuck_paw,
+            cozy_appreciation: self.cozy_appreciation,
+            foot_easter_egg: self.foot_easter_egg,
+            tail_easter_egg: self.tail_easter_egg,
+            pet_interaction: self.pet_interaction,
+            enable_anger: self.enable_anger,
+            enable_drag_animation: self.enable_drag_animation,
+            always_hunt: self.always_hunt,
+            auto_headphones_on_music: self.auto_headphones_on_music,
+        }
+    }
+
     pub fn config_path() -> Option<PathBuf> {
         let base = std::env::var_os("APPDATA").or_else(|| std::env::var_os("LOCALAPPDATA"))?;
         Some(PathBuf::from(base).join("MaruDesktop").join("config.toml"))

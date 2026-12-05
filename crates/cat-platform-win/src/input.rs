@@ -135,6 +135,9 @@ pub struct WinInputEngine {
     pub raw_input_registered: bool,
     hook_shared: Arc<HookShared>,
     hook_thread: Option<JoinHandle<()>>,
+    cached_hkl: isize,
+    cached_async_vks: Vec<u32>,
+    last_async_poll_time: f64,
 }
 
 impl Default for WinInputEngine {
@@ -150,6 +153,9 @@ impl WinInputEngine {
             raw_input_registered: false,
             hook_shared: Arc::new(HookShared::new()),
             hook_thread: None,
+            cached_hkl: 0,
+            cached_async_vks: Vec::new(),
+            last_async_poll_time: -10.0,
         }
     }
 
@@ -414,33 +420,47 @@ impl WinInputEngine {
         let cursor_norm = normalized_cursor_on_active_monitor(cursor_px);
         self.state.poll_mouse_frame(dt, cursor_px, cursor_norm, now);
 
-        // Layer 3: HKL-aware GetAsyncKeyState fallback + stuck-key repair (Red-Line #7 & #8)
-        let layout = foreground_keyboard_layout();
-        for &key in PhysicalKey::ALL {
-            let vk = resolve_async_vk_for_hkl(key, layout);
-            let down = unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 };
-            self.state.poll_async_key(key, down, now, out);
-        }
+        // Layer 3: HKL-aware GetAsyncKeyState fallback + stuck-key repair (Red-Line #7 & #8).
+        // Throttled to 20 Hz (50 ms) — Raw Input & LL-Hook deliver instant sub-ms edges;
+        // caching the HKL -> VK table eliminates 50+ MapVirtualKeyExW syscalls every tick!
+        if now - self.last_async_poll_time >= 0.050 {
+            self.last_async_poll_time = now;
+            let layout = foreground_keyboard_layout();
+            let raw_hkl = layout.0 as isize;
+            if self.cached_async_vks.len() != PhysicalKey::ALL.len() || self.cached_hkl != raw_hkl {
+                self.cached_async_vks.clear();
+                self.cached_async_vks.extend(
+                    PhysicalKey::ALL
+                        .iter()
+                        .map(|&key| resolve_async_vk_for_hkl(key, layout)),
+                );
+                self.cached_hkl = raw_hkl;
+            }
+            for (&key, &vk) in PhysicalKey::ALL.iter().zip(self.cached_async_vks.iter()) {
+                let down = unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 };
+                self.state.poll_async_key(key, down, now, out);
+            }
 
-        let swapped = Self::is_mouse_buttons_swapped();
-        let primary_vk = if swapped {
-            VK_RBUTTON.0 as i32
-        } else {
-            VK_LBUTTON.0 as i32
-        };
-        let secondary_vk = if swapped {
-            VK_LBUTTON.0 as i32
-        } else {
-            VK_RBUTTON.0 as i32
-        };
-        unsafe {
-            let p_down = (GetAsyncKeyState(primary_vk) as u16 & 0x8000) != 0;
-            let s_down = (GetAsyncKeyState(secondary_vk) as u16 & 0x8000) != 0;
-            let m_down = ((GetAsyncKeyState(VK_MBUTTON.0 as i32) as u16 & 0x8000) != 0)
-                || ((GetAsyncKeyState(VK_XBUTTON1.0 as i32) as u16 & 0x8000) != 0)
-                || ((GetAsyncKeyState(VK_XBUTTON2.0 as i32) as u16 & 0x8000) != 0);
-            self.state
-                .reconcile_async_mouse_buttons(p_down, s_down, m_down, now, out);
+            let swapped = Self::is_mouse_buttons_swapped();
+            let primary_vk = if swapped {
+                VK_RBUTTON.0 as i32
+            } else {
+                VK_LBUTTON.0 as i32
+            };
+            let secondary_vk = if swapped {
+                VK_LBUTTON.0 as i32
+            } else {
+                VK_RBUTTON.0 as i32
+            };
+            unsafe {
+                let p_down = (GetAsyncKeyState(primary_vk) as u16 & 0x8000) != 0;
+                let s_down = (GetAsyncKeyState(secondary_vk) as u16 & 0x8000) != 0;
+                let m_down = ((GetAsyncKeyState(VK_MBUTTON.0 as i32) as u16 & 0x8000) != 0)
+                    || ((GetAsyncKeyState(VK_XBUTTON1.0 as i32) as u16 & 0x8000) != 0)
+                    || ((GetAsyncKeyState(VK_XBUTTON2.0 as i32) as u16 & 0x8000) != 0);
+                self.state
+                    .reconcile_async_mouse_buttons(p_down, s_down, m_down, now, out);
+            }
         }
     }
 

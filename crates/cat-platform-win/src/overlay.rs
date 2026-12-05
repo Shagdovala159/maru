@@ -19,6 +19,7 @@ use crate::input::{
 use crate::tray::{MenuCommand, TrayHost, WM_TRAYICON, show_context_menu};
 use cat_character::{CatCharacterSpec, DeskTheme};
 use cat_input_state::{InputEvent, InputState};
+use cat_physics::{RenderedPoseKey, WindowBounds};
 use cat_renderer::{CatHitZone, CatPose, CatRenderer};
 use cat_rig::{CANVAS_HEIGHT, CANVAS_WIDTH, DeskHandedness, Vec2};
 use std::cell::RefCell;
@@ -92,9 +93,25 @@ pub trait OverlayDelegate {
         now: f64,
     );
     fn on_drag_state(&mut self, dragging: bool, local_dx: f32, local_dy: f32);
-    fn on_head_pet_stroke(&mut self, canvas_pt: Vec2, dist: f32, now: f64);
+    fn on_pet_stroke(
+        &mut self,
+        canvas_pt: Vec2,
+        dist: f32,
+        is_head: bool,
+        cfg: &AppConfig,
+        now: f64,
+    );
+    fn on_hover_point(&mut self, canvas_pt: Option<Vec2>, cfg: &AppConfig);
     fn on_config_changed(&mut self, cfg: &AppConfig);
-    fn step(&mut self, dt: f32, input: &InputState, cfg: &AppConfig, now: f64);
+    fn step(
+        &mut self,
+        dt: f32,
+        input: &InputState,
+        cfg: &AppConfig,
+        bounds: WindowBounds,
+        cursor_px: (i32, i32),
+        now: f64,
+    );
     fn desired_frame_interval(
         &self,
         input: &InputState,
@@ -102,7 +119,10 @@ pub trait OverlayDelegate {
         dragging: bool,
         now: f64,
     ) -> f64;
+    fn pose_key(&self, width: u32, height: u32, cfg: &AppConfig) -> RenderedPoseKey;
+    fn stats_summary(&self) -> (u64, u64);
     fn render_frame(&mut self, cfg: &AppConfig, pixmap: &mut Pixmap);
+    fn on_shutdown(&mut self);
 }
 
 struct HostState {
@@ -141,13 +161,14 @@ struct HostState {
     has_last_hover: bool,
     last_hover_canvas: Vec2,
 
-    // Timing & self-healing
+    // Timing, dirty-skip & self-healing
     last_tick_time: f64,
     next_frame_time: f64,
     last_render_time: f64,
     next_housekeeping_time: f64,
     pending_topmost_time: f64,
     force_redraw: bool,
+    last_rendered_key: Option<RenderedPoseKey>,
 
     // Scratch buffer for input events (reused every frame)
     event_buf: Vec<InputEvent>,
@@ -376,7 +397,6 @@ impl HostState {
         self.last_render_time = now;
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_RENDER_ID);
-            let _ = SetTimer(self.hwnd, TIMER_RENDER_ID, 16, None);
             if self.is_visible && !self.hidden_by_fullscreen {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             }
@@ -457,6 +477,48 @@ impl HostState {
                 self.delegate.on_config_changed(&self.cfg);
                 self.force_redraw = true;
             }
+            MenuCommand::ToggleAlwaysHunt => {
+                self.cfg.always_hunt = !self.cfg.always_hunt;
+                self.cfg.save();
+                self.delegate.on_config_changed(&self.cfg);
+                self.force_redraw = true;
+            }
+            MenuCommand::ToggleFootEasterEgg => {
+                self.cfg.foot_easter_egg = !self.cfg.foot_easter_egg;
+                self.cfg.save();
+                self.delegate.on_config_changed(&self.cfg);
+                self.force_redraw = true;
+            }
+            MenuCommand::ToggleTailEasterEgg => {
+                self.cfg.tail_easter_egg = !self.cfg.tail_easter_egg;
+                self.cfg.save();
+                self.delegate.on_config_changed(&self.cfg);
+                self.force_redraw = true;
+            }
+            MenuCommand::TogglePetInteraction => {
+                self.cfg.pet_interaction = !self.cfg.pet_interaction;
+                self.cfg.save();
+                self.delegate.on_config_changed(&self.cfg);
+                self.force_redraw = true;
+            }
+            MenuCommand::ToggleEnableAnger => {
+                self.cfg.enable_anger = !self.cfg.enable_anger;
+                self.cfg.save();
+                self.delegate.on_config_changed(&self.cfg);
+                self.force_redraw = true;
+            }
+            MenuCommand::ToggleCozyAppreciation => {
+                self.cfg.cozy_appreciation = !self.cfg.cozy_appreciation;
+                self.cfg.save();
+                self.delegate.on_config_changed(&self.cfg);
+                self.force_redraw = true;
+            }
+            MenuCommand::ToggleDragAnimation => {
+                self.cfg.enable_drag_animation = !self.cfg.enable_drag_animation;
+                self.cfg.save();
+                self.delegate.on_config_changed(&self.cfg);
+                self.force_redraw = true;
+            }
             MenuCommand::ThemeCozyCreamLime => {
                 self.apply_theme_preset(DeskTheme::cozy_cream_lime())
             }
@@ -517,13 +579,24 @@ impl HostState {
             return;
         }
         self.in_context_menu = true;
+        // Enable backup WM_TIMER only while Win32 runs TrackPopupMenu's modal loop
+        // so idle/sleep desktop CPU isn't woken 62 times/sec needlessly!
+        unsafe {
+            let _ = SetTimer(self.hwnd, TIMER_RENDER_ID, 33, None);
+        }
+        let (today_keys, total_pets) = self.delegate.stats_summary();
         let cmd = show_context_menu(
             self.menu_owner_hwnd,
             pt,
             &self.cfg,
             self.is_visible,
             self.is_elevated,
+            today_keys,
+            total_pets,
         );
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_RENDER_ID);
+        }
         self.in_context_menu = false;
         if let Some(c) = cmd {
             self.execute_menu_command(c);
@@ -547,7 +620,7 @@ impl HostState {
             return;
         }
         let now = now_seconds();
-        let dt = ((now - self.last_tick_time) as f32).clamp(0.001, 0.05);
+        let dt = ((now - self.last_tick_time) as f32).clamp(0.001, 0.12);
         self.last_tick_time = now;
 
         // 1. Poll 3-layer input engine (hook delay queue, cursor 2D, raw delta, HKL async)
@@ -560,19 +633,31 @@ impl HostState {
             self.event_buf = evs;
         }
 
-        // 2. Step pose / kinematics
-        self.delegate.step(dt, &self.input.state, &self.cfg, now);
-
-        // 3. Geometric click-through + petting hover detection
+        // 2. Step physics with exact multi-monitor window bounds & global cursor
         let wr = self.window_rect();
         let w = (wr.right - wr.left).max(1);
         let h = (wr.bottom - wr.top).max(1);
+        let mut cur = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut cur);
+        }
+        let bounds = WindowBounds {
+            left: wr.left as f32,
+            top: wr.top as f32,
+            width: w as f32,
+            height: h as f32,
+        };
+        self.delegate.step(
+            dt,
+            &self.input.state,
+            &self.cfg,
+            bounds,
+            (cur.x, cur.y),
+            now,
+        );
 
+        // 3. Geometric click-through + petting + tail hover avoidance
         if !self.is_dragging {
-            let mut cur = POINT::default();
-            unsafe {
-                let _ = GetCursorPos(&mut cur);
-            }
             let alt_held = unsafe { (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 };
             let hold_clickable = self.r_button_down || self.pending_menu_after_alt;
 
@@ -591,11 +676,18 @@ impl HostState {
                     self.delegate.current_pose(),
                     self.delegate.character_spec(),
                 );
-                if zone == CatHitZone::Head {
+                self.delegate.on_hover_point(Some(cp), &self.cfg);
+                if zone == CatHitZone::Head || zone == CatHitZone::Body {
                     if self.has_last_hover {
                         let d = cp.distance(self.last_hover_canvas);
                         if d > 1.2 && d < 80.0 {
-                            self.delegate.on_head_pet_stroke(cp, d, now);
+                            self.delegate.on_pet_stroke(
+                                cp,
+                                d,
+                                zone == CatHitZone::Head,
+                                &self.cfg,
+                                now,
+                            );
                         }
                     }
                     self.last_hover_canvas = cp;
@@ -609,6 +701,7 @@ impl HostState {
                 self.set_click_through(click_through);
             } else {
                 self.has_last_hover = false;
+                self.delegate.on_hover_point(None, &self.cfg);
                 let click_through = !hold_clickable;
                 self.set_click_through(click_through);
             }
@@ -637,7 +730,14 @@ impl HostState {
             return;
         }
 
-        // 5. Render into premultiplied tiny-skia Pixmap & upload via UpdateLayeredWindow
+        // 5. Quantized Pose Dirty-Skip: skip rasterization & UpdateLayeredWindow when pose is unchanged!
+        let cur_key = self.delegate.pose_key(w as u32, h as u32, &self.cfg);
+        if !self.force_redraw && self.last_rendered_key.as_ref() == Some(&cur_key) {
+            self.last_render_time = now;
+            return;
+        }
+
+        // 6. Render into premultiplied tiny-skia Pixmap & upload via UpdateLayeredWindow
         let need_alloc = self
             .pixmap
             .as_ref()
@@ -651,6 +751,7 @@ impl HostState {
                 .surface
                 .present_layered(self.hwnd, wr.left, wr.top, &pm)
             {
+                self.last_rendered_key = Some(cur_key);
                 self.last_render_time = now;
                 self.force_redraw = false;
             } else {
@@ -1260,6 +1361,7 @@ pub fn run_overlay_app(delegate: Box<dyn OverlayDelegate>, opts: RunOptions) -> 
         next_housekeeping_time: 0.0,
         pending_topmost_time: 0.0,
         force_redraw: true,
+        last_rendered_key: None,
         event_buf: Vec::with_capacity(32),
         quit_requested: false,
     });
@@ -1394,7 +1496,6 @@ pub fn run_overlay_app(delegate: Box<dyn OverlayDelegate>, opts: RunOptions) -> 
         host.tick_and_render();
         let _ = ShowWindow(overlay_hwnd, SW_SHOWNOACTIVATE);
         host.next_frame_time = now_seconds() + FRAME_INTERVAL_60HZ;
-        let _ = SetTimer(overlay_hwnd, TIMER_RENDER_ID, 16, None);
     }
 
     let smoke_deadline = opts.smoke_exit_secs.map(|s| now_seconds() + s);
@@ -1416,13 +1517,10 @@ pub fn run_overlay_app(delegate: Box<dyn OverlayDelegate>, opts: RunOptions) -> 
 
         let wait_sec = (host.next_frame_time - now).clamp(0.0, 0.25);
         if wait_sec > 0.0 {
+            let wait_ms = (wait_sec * 1000.0).ceil().clamp(1.0, 250.0) as u32;
             unsafe {
-                let _ = MsgWaitForMultipleObjectsEx(
-                    None,
-                    (wait_sec * 1000.0) as u32,
-                    QS_ALLINPUT,
-                    MWMO_INPUTAVAILABLE,
-                );
+                let _ =
+                    MsgWaitForMultipleObjectsEx(None, wait_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             }
         }
 
@@ -1448,6 +1546,7 @@ pub fn run_overlay_app(delegate: Box<dyn OverlayDelegate>, opts: RunOptions) -> 
         host.housekeeping();
     }
 
+    host.delegate.on_shutdown();
     host.input.uninstall_keyboard_hook();
     HOST_PTR.with(|cell| *cell.borrow_mut() = std::ptr::null_mut());
     if let Ok(h) = h_mutex {

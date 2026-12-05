@@ -44,6 +44,7 @@ version = "0.1.0"
 dependencies = [
  "cat-character",
  "cat-input-state",
+ "cat-physics",
  "cat-platform-win",
  "cat-renderer",
  "cat-rig",
@@ -65,11 +66,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "cat-physics"
+version = "0.1.0"
+dependencies = [
+ "cat-character",
+ "cat-input-state",
+ "cat-renderer",
+ "cat-rig",
+ "serde",
+]
+
+[[package]]
 name = "cat-platform-win"
 version = "0.1.0"
 dependencies = [
  "cat-character",
  "cat-input-state",
+ "cat-physics",
  "cat-renderer",
  "cat-rig",
  "serde",
