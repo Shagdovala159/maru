@@ -10,6 +10,7 @@ cat-character.workspace = true
 cat-input-state.workspace = true
 cat-physics.workspace = true
 cat-renderer.workspace = true
+cat-audio.workspace = true
 tiny-skia.workspace = true
 serde.workspace = true
 toml.workspace = true

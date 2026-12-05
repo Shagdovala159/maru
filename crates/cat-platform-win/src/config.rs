@@ -1,5 +1,6 @@
 //! Persisted configuration (`config.toml`) with atomic save and Red-Line #10 startup safety.
 
+use cat_audio::AudioConfig;
 use cat_character::DeskTheme;
 use cat_physics::PhysicsConfig;
 use cat_rig::DeskHandedness;
@@ -34,6 +35,7 @@ pub struct AppConfig {
     pub always_hunt: bool,
     pub auto_headphones_on_music: bool,
     pub theme: DeskTheme,
+    pub audio: AudioConfig,
 }
 
 impl Default for AppConfig {
@@ -63,6 +65,7 @@ impl Default for AppConfig {
             always_hunt: false,
             auto_headphones_on_music: true,
             theme: DeskTheme::cozy_cream_lime(),
+            audio: AudioConfig::default(),
         }
     }
 }

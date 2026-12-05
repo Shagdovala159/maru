@@ -6,8 +6,10 @@ members = [
     "crates/cat-input-state",
     "crates/cat-physics",
     "crates/cat-renderer",
+    "crates/cat-audio",
     "crates/cat-preview",
     "crates/cat-platform-win",
+    "crates/cat-ui-win",
     "crates/cat-app-win",
 ]
 
@@ -22,14 +24,20 @@ cat-character = { path = "crates/cat-character" }
 cat-input-state = { path = "crates/cat-input-state" }
 cat-physics = { path = "crates/cat-physics" }
 cat-renderer = { path = "crates/cat-renderer" }
+cat-audio = { path = "crates/cat-audio" }
 cat-platform-win = { path = "crates/cat-platform-win" }
+cat-ui-win = { path = "crates/cat-ui-win" }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 tiny-skia = "0.11"
 fontdue = "0.9"
 png = "0.17"
+rtrb = "0.4"
+cpal = "0.16"
+egui = { version = "0.31", default-features = false }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_System_LibraryLoader",

@@ -23,6 +23,6 @@ pub use config::AppConfig;
 #[cfg(windows)]
 pub use keymap::layout_key_badge;
 #[cfg(windows)]
-pub use overlay::{OverlayDelegate, RunOptions, run_overlay_app};
+pub use overlay::{OverlayDelegate, RunOptions, SettingsPollResult, run_overlay_app};
 #[cfg(windows)]
 pub use stats::DailyStats;

@@ -17,6 +17,7 @@ use crate::input::{
     is_foreground_elevated_or_protected, now_seconds, relaunch_self_elevated,
 };
 use crate::tray::{MenuCommand, TrayHost, WM_TRAYICON, show_context_menu};
+use cat_audio::{PurrMode, SwitchProfile};
 use cat_character::{CatCharacterSpec, DeskTheme};
 use cat_input_state::{InputEvent, InputState};
 use cat_physics::{RenderedPoseKey, WindowBounds};
@@ -81,6 +82,16 @@ fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Synchronization signals returned by an optional on-demand Settings Studio window.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SettingsPollResult {
+    pub config_changed: bool,
+    pub scale_changed: bool,
+    pub topmost_changed: bool,
+    pub reset_position: bool,
+    pub is_open: bool,
+}
+
 /// Callbacks supplied by the binary crate (`cat-app-win`) connecting core physics/pose & rendering.
 pub trait OverlayDelegate {
     fn character_spec(&self) -> &CatCharacterSpec;
@@ -103,6 +114,12 @@ pub trait OverlayDelegate {
     );
     fn on_hover_point(&mut self, canvas_pt: Option<Vec2>, cfg: &AppConfig);
     fn on_config_changed(&mut self, cfg: &AppConfig);
+    fn on_visibility_changed(&mut self, _visible: bool) {}
+    fn on_open_settings(&mut self, _cfg: &mut AppConfig) {}
+    fn on_preview_switch(&mut self) {}
+    fn poll_settings(&mut self, _cfg: &mut AppConfig, _now: f64) -> SettingsPollResult {
+        SettingsPollResult::default()
+    }
     fn step(
         &mut self,
         dt: f32,
@@ -349,6 +366,7 @@ impl HostState {
     fn set_visible(&mut self, visible: bool, show_hint_balloon: bool) {
         self.is_visible = visible;
         self.hidden_by_fullscreen = false;
+        self.delegate.on_visibility_changed(visible);
         unsafe {
             if IsWindow(self.hwnd).as_bool() {
                 let _ = ShowWindow(self.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
@@ -408,6 +426,10 @@ impl HostState {
 
     fn execute_menu_command(&mut self, cmd: MenuCommand) {
         match cmd {
+            MenuCommand::OpenSettings => {
+                self.delegate.on_open_settings(&mut self.cfg);
+                self.next_frame_time = now_seconds();
+            }
             MenuCommand::ToggleVisible => {
                 let next = !self.is_visible;
                 self.set_visible(next, !next);
@@ -543,8 +565,60 @@ impl HostState {
                     self.request_quit();
                 }
             }
+            MenuCommand::AudioSwitchOff => self.set_switch_profile(SwitchProfile::Off),
+            MenuCommand::AudioSwitchLinear => self.set_switch_profile(SwitchProfile::Linear),
+            MenuCommand::AudioSwitchTactile => self.set_switch_profile(SwitchProfile::Tactile),
+            MenuCommand::AudioSwitchClicky => self.set_switch_profile(SwitchProfile::Clicky),
+            MenuCommand::AudioSwitchMahjong => self.set_switch_profile(SwitchProfile::Mahjong),
+            MenuCommand::AudioToggleMouseClick => {
+                self.cfg.audio.mouse_click_sound = !self.cfg.audio.mouse_click_sound;
+                self.cfg.save();
+                self.delegate.on_config_changed(&self.cfg);
+            }
+            MenuCommand::AudioToggleScrollTick => {
+                self.cfg.audio.scroll_tick_sound = !self.cfg.audio.scroll_tick_sound;
+                self.cfg.save();
+                self.delegate.on_config_changed(&self.cfg);
+            }
+            MenuCommand::AudioPurrOff => self.set_purr_mode(PurrMode::Off),
+            MenuCommand::AudioPurrPetOrSleep => self.set_purr_mode(PurrMode::PetOrSleep),
+            MenuCommand::AudioPurrAmbient => self.set_purr_mode(PurrMode::Ambient),
             MenuCommand::Quit => self.request_quit(),
         }
+    }
+
+    fn set_switch_profile(&mut self, profile: SwitchProfile) {
+        self.cfg.audio.switch_profile = profile;
+        self.cfg.save();
+        self.delegate.on_config_changed(&self.cfg);
+        if profile != SwitchProfile::Off {
+            self.delegate.on_preview_switch();
+        }
+    }
+
+    fn set_purr_mode(&mut self, mode: PurrMode) {
+        self.cfg.audio.purr_mode = mode;
+        self.cfg.save();
+        self.delegate.on_config_changed(&self.cfg);
+    }
+
+    fn poll_settings_studio(&mut self) -> bool {
+        let now = now_seconds();
+        let sync = self.delegate.poll_settings(&mut self.cfg, now);
+        if sync.reset_position {
+            self.cfg.pos_x = None;
+            self.cfg.pos_y = None;
+            self.apply_scale_and_position(false, true);
+        } else if sync.scale_changed {
+            self.apply_scale_and_position(true, false);
+        } else if sync.topmost_changed {
+            self.apply_scale_and_position(false, false);
+        }
+        if sync.config_changed {
+            self.delegate.on_config_changed(&self.cfg);
+            self.force_redraw = true;
+        }
+        sync.is_open
     }
 
     fn apply_theme_preset(&mut self, mut preset: DeskTheme) {
@@ -795,11 +869,13 @@ impl HostState {
         if self.is_visible && self.cfg.auto_hide_fullscreen {
             if fullscreen_fg && !self.hidden_by_fullscreen {
                 self.hidden_by_fullscreen = true;
+                self.delegate.on_visibility_changed(false);
                 unsafe {
                     let _ = ShowWindow(self.hwnd, SW_HIDE);
                 }
             } else if !fullscreen_fg && self.hidden_by_fullscreen {
                 self.hidden_by_fullscreen = false;
+                self.delegate.on_visibility_changed(true);
                 unsafe {
                     let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                 }
@@ -810,6 +886,7 @@ impl HostState {
         } else if self.hidden_by_fullscreen {
             self.hidden_by_fullscreen = false;
             if self.is_visible {
+                self.delegate.on_visibility_changed(true);
                 unsafe {
                     let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                 }
@@ -1200,6 +1277,8 @@ unsafe extern "system" fn wnd_proc(
                 if evt == WM_LBUTTONDBLCLK {
                     if !host.is_visible || host.hidden_by_fullscreen {
                         host.set_visible(true, false);
+                    } else {
+                        host.execute_menu_command(MenuCommand::OpenSettings);
                     }
                 } else if evt == WM_RBUTTONUP || evt == WM_LBUTTONUP || evt == WM_CONTEXTMENU {
                     let mut pt = POINT::default();
@@ -1282,6 +1361,8 @@ pub struct RunOptions {
     pub smoke_exit_secs: Option<f64>,
     /// If true, asks an already-running instance to exit before starting (e.g. elevated takeover).
     pub takeover: bool,
+    /// If true, opens the on-demand Settings & Recolor Studio immediately on startup (smoke test).
+    pub open_settings_on_start: bool,
 }
 
 /// Runs the native Windows transparent overlay event loop until exit.
@@ -1495,6 +1576,9 @@ pub fn run_overlay_app(delegate: Box<dyn OverlayDelegate>, opts: RunOptions) -> 
         host.last_tick_time = now_seconds();
         host.tick_and_render();
         let _ = ShowWindow(overlay_hwnd, SW_SHOWNOACTIVATE);
+        if opts.open_settings_on_start {
+            host.delegate.on_open_settings(&mut host.cfg);
+        }
         host.next_frame_time = now_seconds() + FRAME_INTERVAL_60HZ;
     }
 
@@ -1505,6 +1589,7 @@ pub fn run_overlay_app(delegate: Box<dyn OverlayDelegate>, opts: RunOptions) -> 
     let mut msg = MSG::default();
     let mut exit_code = 0i32;
     let mut running = true;
+    let mut settings_open = opts.open_settings_on_start;
 
     while running {
         let now = now_seconds();
@@ -1515,7 +1600,12 @@ pub fn run_overlay_app(delegate: Box<dyn OverlayDelegate>, opts: RunOptions) -> 
             host.request_quit();
         }
 
-        let wait_sec = (host.next_frame_time - now).clamp(0.0, 0.25);
+        let cap = if settings_open {
+            FRAME_INTERVAL_60HZ
+        } else {
+            0.25
+        };
+        let wait_sec = (host.next_frame_time - now).clamp(0.0, cap);
         if wait_sec > 0.0 {
             let wait_ms = (wait_sec * 1000.0).ceil().clamp(1.0, 250.0) as u32;
             unsafe {
@@ -1542,6 +1632,7 @@ pub fn run_overlay_app(delegate: Box<dyn OverlayDelegate>, opts: RunOptions) -> 
         if !running {
             break;
         }
+        settings_open = host.poll_settings_studio();
         host.render_if_due();
         host.housekeeping();
     }

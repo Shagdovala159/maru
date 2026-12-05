@@ -14,5 +14,7 @@ cat-character.workspace = true
 cat-input-state.workspace = true
 cat-physics.workspace = true
 cat-renderer.workspace = true
+cat-audio.workspace = true
 cat-platform-win.workspace = true
+cat-ui-win.workspace = true
 tiny-skia.workspace = true

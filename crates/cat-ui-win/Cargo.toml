@@ -1,0 +1,20 @@
+[package]
+name = "cat-ui-win"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cat-rig.workspace = true
+cat-character.workspace = true
+cat-renderer.workspace = true
+cat-audio.workspace = true
+cat-platform-win.workspace = true
+tiny-skia.workspace = true
+egui.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[dev-dependencies]
+png.workspace = true

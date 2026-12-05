@@ -2,6 +2,7 @@
 //! and right-click context menu hosted on a dedicated `menu_owner_hwnd`.
 
 use crate::config::AppConfig;
+use cat_audio::{PurrMode, SwitchProfile};
 use cat_character::DeskTheme;
 use cat_rig::DeskHandedness;
 use std::ffi::c_void;
@@ -31,6 +32,7 @@ pub const TRAY_ICON_ID: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum MenuCommand {
+    OpenSettings = 1000,
     ToggleVisible = 1001,
     ToggleClickThrough = 1002,
     ToggleTopmost = 1003,
@@ -62,12 +64,23 @@ pub enum MenuCommand {
     Scale150 = 1034,
     ResetPosition = 1040,
     RelaunchAdmin = 1041,
+    AudioSwitchOff = 1050,
+    AudioSwitchLinear = 1051,
+    AudioSwitchTactile = 1052,
+    AudioSwitchClicky = 1053,
+    AudioSwitchMahjong = 1054,
+    AudioToggleMouseClick = 1055,
+    AudioToggleScrollTick = 1056,
+    AudioPurrOff = 1057,
+    AudioPurrPetOrSleep = 1058,
+    AudioPurrAmbient = 1059,
     Quit = 1099,
 }
 
 impl MenuCommand {
     pub fn from_u32(v: u32) -> Option<Self> {
         match v {
+            1000 => Some(Self::OpenSettings),
             1001 => Some(Self::ToggleVisible),
             1002 => Some(Self::ToggleClickThrough),
             1003 => Some(Self::ToggleTopmost),
@@ -99,6 +112,16 @@ impl MenuCommand {
             1034 => Some(Self::Scale150),
             1040 => Some(Self::ResetPosition),
             1041 => Some(Self::RelaunchAdmin),
+            1050 => Some(Self::AudioSwitchOff),
+            1051 => Some(Self::AudioSwitchLinear),
+            1052 => Some(Self::AudioSwitchTactile),
+            1053 => Some(Self::AudioSwitchClicky),
+            1054 => Some(Self::AudioSwitchMahjong),
+            1055 => Some(Self::AudioToggleMouseClick),
+            1056 => Some(Self::AudioToggleScrollTick),
+            1057 => Some(Self::AudioPurrOff),
+            1058 => Some(Self::AudioPurrPetOrSleep),
+            1059 => Some(Self::AudioPurrAmbient),
             1099 => Some(Self::Quit),
             _ => None,
         }
@@ -462,6 +485,14 @@ pub fn show_context_menu(
 
         append_item(
             menu,
+            MenuCommand::OpenSettings,
+            "Settings & Recolor Studio...",
+            false,
+        );
+        append_sep(menu);
+
+        append_item(
+            menu,
             MenuCommand::ToggleVisible,
             if is_visible { "Hide Maru" } else { "Show Maru" },
             false,
@@ -582,6 +613,79 @@ pub fn show_context_menu(
             );
             let label = wide_null("Behavior");
             let _ = AppendMenuW(menu, MF_POPUP, beh_menu.0 as usize, PCWSTR(label.as_ptr()));
+        }
+
+        // Audio submenu (Phase 4 procedural DSP)
+        if let Ok(audio_menu) = CreatePopupMenu() {
+            append_item(
+                audio_menu,
+                MenuCommand::AudioSwitchOff,
+                "Switch Sound: Off",
+                cfg.audio.switch_profile == SwitchProfile::Off,
+            );
+            append_item(
+                audio_menu,
+                MenuCommand::AudioSwitchLinear,
+                "Switch Sound: Linear (Red)",
+                cfg.audio.switch_profile == SwitchProfile::Linear,
+            );
+            append_item(
+                audio_menu,
+                MenuCommand::AudioSwitchTactile,
+                "Switch Sound: Tactile (Brown)",
+                cfg.audio.switch_profile == SwitchProfile::Tactile,
+            );
+            append_item(
+                audio_menu,
+                MenuCommand::AudioSwitchClicky,
+                "Switch Sound: Clicky (Blue)",
+                cfg.audio.switch_profile == SwitchProfile::Clicky,
+            );
+            append_item(
+                audio_menu,
+                MenuCommand::AudioSwitchMahjong,
+                "Switch Sound: Mahjong",
+                cfg.audio.switch_profile == SwitchProfile::Mahjong,
+            );
+            append_sep(audio_menu);
+            append_item(
+                audio_menu,
+                MenuCommand::AudioToggleMouseClick,
+                "Mouse Click Micro-Switch",
+                cfg.audio.mouse_click_sound,
+            );
+            append_item(
+                audio_menu,
+                MenuCommand::AudioToggleScrollTick,
+                "Scroll Wheel Detent Tick",
+                cfg.audio.scroll_tick_sound,
+            );
+            append_sep(audio_menu);
+            append_item(
+                audio_menu,
+                MenuCommand::AudioPurrOff,
+                "Purr: Off",
+                cfg.audio.purr_mode == PurrMode::Off,
+            );
+            append_item(
+                audio_menu,
+                MenuCommand::AudioPurrPetOrSleep,
+                "Purr: Pet or Sleep",
+                cfg.audio.purr_mode == PurrMode::PetOrSleep,
+            );
+            append_item(
+                audio_menu,
+                MenuCommand::AudioPurrAmbient,
+                "Purr: Ambient",
+                cfg.audio.purr_mode == PurrMode::Ambient,
+            );
+            let label = wide_null("Audio");
+            let _ = AppendMenuW(
+                menu,
+                MF_POPUP,
+                audio_menu.0 as usize,
+                PCWSTR(label.as_ptr()),
+            );
         }
 
         // Desk Theme submenu

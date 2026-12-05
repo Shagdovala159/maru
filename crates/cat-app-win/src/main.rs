@@ -1,13 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use cat_audio::{AudioConfig, AudioEngine};
 use cat_character::CatCharacterSpec;
 use cat_input_state::{InputEvent, InputState};
 use cat_physics::{CatPhysics, RenderedPoseKey, WindowBounds};
 use cat_platform_win::{
-    AppConfig, DailyStats, OverlayDelegate, RunOptions, layout_key_badge, run_overlay_app,
+    AppConfig, DailyStats, OverlayDelegate, RunOptions, SettingsPollResult, layout_key_badge,
+    run_overlay_app,
 };
 use cat_renderer::{CatPose, CatRenderer};
 use cat_rig::Vec2;
+use cat_ui_win::SettingsWindow;
 use tiny_skia::Pixmap;
 
 fn load_system_bold_font() -> Option<Vec<u8>> {
@@ -25,13 +28,17 @@ fn load_system_bold_font() -> Option<Vec<u8>> {
     None
 }
 
-/// Live Windows desktop companion hosting **Maru** (`cat-physics` + `cat-renderer` + `DailyStats`).
+/// Live Windows desktop companion hosting **Maru**
+/// (`cat-physics` + `cat-renderer` + `cat-audio` + on-demand `cat-ui-win` + `DailyStats`).
 struct LiveMaruApp {
     spec: CatCharacterSpec,
     renderer: CatRenderer,
     physics: CatPhysics,
     pose: CatPose,
     stats: DailyStats,
+    audio: AudioEngine,
+    settings_window: Option<SettingsWindow>,
+    is_visible: bool,
 }
 
 impl LiveMaruApp {
@@ -46,6 +53,9 @@ impl LiveMaruApp {
             physics,
             pose: CatPose::default(),
             stats,
+            audio: AudioEngine::new(AudioConfig::default()),
+            settings_window: None,
+            is_visible: true,
         }
     }
 }
@@ -66,6 +76,66 @@ impl OverlayDelegate for LiveMaruApp {
         self.pose.white_sticker_outline = cfg.white_sticker_outline;
         self.pose.flip_horizontal = cfg.flip_horizontal;
         self.pose.rotation_deg = cfg.rotation_deg;
+        self.audio.configure(cfg.audio);
+    }
+
+    fn on_visibility_changed(&mut self, visible: bool) {
+        self.is_visible = visible;
+        if !visible {
+            self.audio.silence_purr();
+        }
+    }
+
+    fn on_open_settings(&mut self, _cfg: &mut AppConfig) {
+        if let Some(win) = self.settings_window.as_ref() {
+            win.focus();
+        } else {
+            self.settings_window = SettingsWindow::open();
+        }
+    }
+
+    fn on_preview_switch(&mut self) {
+        self.audio.preview_switch();
+    }
+
+    fn poll_settings(&mut self, cfg: &mut AppConfig, _now: f64) -> SettingsPollResult {
+        let stats = self.stats_summary();
+        let Some(win) = self.settings_window.as_mut() else {
+            return SettingsPollResult::default();
+        };
+
+        let actions = win.tick(cfg, &self.spec, stats);
+        if actions.audio_changed {
+            self.audio.configure(cfg.audio);
+        }
+        if actions.preview_switch {
+            self.audio.preview_switch();
+        }
+        if actions.preview_mouse_click {
+            self.audio.preview_mouse_click();
+        }
+        if actions.preview_scroll_tick {
+            self.audio.preview_scroll_tick();
+        }
+        if actions.preview_purr {
+            self.audio.preview_purr();
+        }
+
+        let is_open = if win.is_closed() {
+            // Drop SettingsWindow immediately so 100% of egui/font/DIB RAM returns to 0 MB idle!
+            self.settings_window = None;
+            false
+        } else {
+            true
+        };
+
+        SettingsPollResult {
+            config_changed: actions.config_changed,
+            scale_changed: actions.scale_changed,
+            topmost_changed: actions.topmost_changed,
+            reset_position: actions.reset_position,
+            is_open,
+        }
     }
 
     fn on_input_events(
@@ -79,6 +149,7 @@ impl OverlayDelegate for LiveMaruApp {
         for &ev in events {
             match ev {
                 InputEvent::KeyDown { key, scan, .. } => {
+                    // Red-Line #9: never emit stats, animations, pills, or sounds in password fields.
                     if self.physics.password_focused {
                         continue;
                     }
@@ -90,8 +161,14 @@ impl OverlayDelegate for LiveMaruApp {
                     };
                     self.physics
                         .trigger_key_down(key, label.as_deref(), today, &pcfg, now);
+                    self.audio.key_down(key.is_wide_stabilizer());
                 }
-                InputEvent::KeyUp { .. } => {}
+                InputEvent::KeyUp { key, silent, .. } => {
+                    // Red-Line #8 & #9: suppress sounds on silent recovery or password focus.
+                    if !self.physics.password_focused {
+                        self.audio.key_up(key.is_wide_stabilizer(), silent);
+                    }
+                }
                 InputEvent::MouseButton {
                     button,
                     down,
@@ -99,9 +176,11 @@ impl OverlayDelegate for LiveMaruApp {
                 } => {
                     self.physics
                         .trigger_mouse_click(button, down, silent, &pcfg, now);
+                    self.audio.mouse_click(down, silent);
                 }
                 InputEvent::Scroll { delta_notches } => {
                     self.physics.trigger_scroll(delta_notches, now);
+                    self.audio.scroll_tick(delta_notches, now);
                 }
             }
         }
@@ -145,6 +224,20 @@ impl OverlayDelegate for LiveMaruApp {
         let pcfg = cfg.to_physics_config();
         self.physics.step(dt, input, &pcfg, bounds, cursor_px, now);
         self.pose = self.physics.export_pose(input, &pcfg);
+
+        let pet_intensity = self
+            .physics
+            .pet_head_intensity
+            .max(self.physics.pet_body_intensity);
+        self.audio.update_purr_mood(
+            pet_intensity,
+            self.physics.sleepiness,
+            self.physics.lie_intensity.value,
+            self.physics.anger_intensity.value,
+            self.physics.dizzy_intensity.value,
+            self.physics.scruff_dizzy_intensity.value,
+            self.is_visible,
+        );
     }
 
     fn desired_frame_interval(
@@ -172,6 +265,8 @@ impl OverlayDelegate for LiveMaruApp {
     }
 
     fn on_shutdown(&mut self) {
+        self.settings_window = None;
+        self.audio.shutdown();
         self.stats.save();
     }
 }
@@ -182,6 +277,8 @@ fn parse_run_options() -> RunOptions {
     while let Some(arg) = args.next() {
         if arg == "--takeover" {
             opts.takeover = true;
+        } else if arg == "--open-settings" {
+            opts.open_settings_on_start = true;
         } else if arg == "--smoke-exit"
             && let Some(secs_str) = args.next()
             && let Ok(secs) = secs_str.parse::<f64>()
