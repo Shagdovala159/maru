@@ -1,0 +1,80 @@
+name: Release Windows Binary
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build & Release maru.exe (Windows x64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Update Rust stable toolchain
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Build standalone maru.exe (static CRT)
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release -p cat-app-win --locked
+
+      - name: Package release artifacts
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/maru.exe dist/maru.exe
+          Compress-Archive -Path dist/maru.exe -DestinationPath dist/maru-windows-x64.zip -Force
+          $h1 = (Get-FileHash dist/maru.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $h2 = (Get-FileHash dist/maru-windows-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          @(
+            "$h1  maru.exe"
+            "$h2  maru-windows-x64.zip"
+          ) | Set-Content -Path dist/SHA256SUMS.txt -Encoding ascii
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } else { $env:GITHUB_REF_NAME }
+          @(
+            "## Maru ($tag) - Windows 10/11 (x64)"
+            ""
+            "Portable single-file desktop companion starring **Maru**. No installer or runtime dependencies required."
+            ""
+            "### Quick Start"
+            '1. Download `maru.exe` (or `maru-windows-x64.zip` and extract it).'
+            '2. Double-click `maru.exe`. If Windows SmartScreen appears on first launch, click **More info -> Run anyway**.'
+            "3. Right-click Maru (or the system tray icon) to open **Maru Studio**, switch themes, configure audio, or enable OBS streaming modes."
+          ) | Set-Content -Path dist/RELEASE_NOTES.md -Encoding utf8
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag dist/maru.exe dist/maru-windows-x64.zip dist/SHA256SUMS.txt --clobber
+          } else {
+            gh release create $tag dist/maru.exe dist/maru-windows-x64.zip dist/SHA256SUMS.txt `
+              --title "Maru $tag" `
+              --notes-file dist/RELEASE_NOTES.md
+          }
