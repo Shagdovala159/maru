@@ -7,7 +7,7 @@
 > **Referensi Utama**:
 >
 > 1. Video referensi: [`Xiaozhi_-_Littleone_video_no_watermark.mp4`](../assets/reference/video/Xiaozhi_-_Littleone_video_no_watermark.mp4) (720×1280, 13.54s)
-> 2. Repository sumber terbuka: [`KuroCat`](file:///e:/cat-keyboard/KuroCat) (v1.7.3 — macOS Swift, Windows Win32/GDI+ C++17, Shared Rig & Audio DSP)
+> 2. Repository sumber terbuka: [`KuroCat`](https://github.com/chanke17/KuroCat) (v1.7.3 — macOS Swift, Windows Win32/GDI+ C++17, Shared Rig & Audio DSP)
 
 ---
 
@@ -53,25 +53,25 @@ Dengan memisahkan **Pure Rust Core** (zero dependensi OS) dari **Native Shell**,
 
 ### 2.2 Breakdown Arsitektur Mendalam `KuroCat` (v1.7.3)
 
-Hasil bedah kode sumber aktual KuroCat di [`shared/`](file:///e:/cat-keyboard/KuroCat/shared), [`windows/src/`](file:///e:/cat-keyboard/KuroCat/windows/src), [`Sources/`](file:///e:/cat-keyboard/KuroCat/Sources), dan [`linux/src/`](file:///e:/cat-keyboard/KuroCat/linux/src):
+Hasil bedah kode sumber aktual KuroCat di [`shared/`](https://github.com/chanke17/KuroCat/tree/main/shared), [`windows/src/`](https://github.com/chanke17/KuroCat/tree/main/windows/src), [`Sources/`](https://github.com/chanke17/KuroCat/tree/main/Sources), dan [`linux/src/`](https://github.com/chanke17/KuroCat/tree/main/linux/src):
 
-1. **Single-Source Coordinate Rig ([`shared/rig.json`](file:///e:/cat-keyboard/KuroCat/shared/rig.json), [`shared/Rig.hpp`](file:///e:/cat-keyboard/KuroCat/shared/Rig.hpp))**:
+1. **Single-Source Coordinate Rig ([`shared/rig.json`](https://github.com/chanke17/KuroCat/blob/main/shared/rig.json), [`shared/Rig.hpp`](https://github.com/chanke17/KuroCat/blob/main/shared/Rig.hpp))**:
    - Kanvas logis `360 × 320`, `SeatAnchor = (184, 226)`, `HeadRest ≈ (184, 126)`.
    - Rotasi kepala 2.5D ortografis (`Ry` lalu `Rx`): `yawRad = headYaw * 0.50`, `pitchRad = headPitch * 0.36`, geser horizontal `headYaw * 7.5`.
    - Permukaan kepala `dome` elipsoid (`rx=46, ry=40, depth=29.6`, `z = 29.6 * sqrt(max(0, 1 - x²/46² - y²/40²))`) atau `plane` (`z = 27.5`).
    - Deformasi tubuh: `sy = bodySquash * (1 - lieS * 0.42)`, `sx = (1 + (1 - bodySquash) * 0.55) * (1 + lieS * 0.03)`.
    - Pembatas rahang (_jaw line_) 3D `skinJawSide`: kurva kubik `(-44c, 8) → (0, 34) → (44c, 8)` yang ikut berputar 3D bersama kepala sehingga warna/pola kepala dan badan tidak saling bocor di leher.
-2. **Mesin Fisika Orde-2 & State Machine ([`CatPhysics.hpp`](file:///e:/cat-keyboard/KuroCat/windows/src/CatPhysics.hpp), [`CatPhysics.swift`](file:///e:/cat-keyboard/KuroCat/Sources/CatPhysics.swift))**:
+2. **Mesin Fisika Orde-2 & State Machine ([`CatPhysics.hpp`](https://github.com/chanke17/KuroCat/blob/main/windows/src/CatPhysics.hpp), [`CatPhysics.swift`](https://github.com/chanke17/KuroCat/blob/main/Sources/CatPhysics.swift))**:
    - Semua gerak animasi memakai _semi-implicit Euler spring_ (`v += ((target - x)*k - v*c)*dt; x += v*dt`), dengan _substepping_ hingga 4 langkah saat `dt > 1/28s` agar pegas kaku tetap stabil di mode hemat daya 15–30 Hz.
    - **NKRO 4-limb**: tombol ke-1 & ke-2 → cakar depan kiri/kanan (dengan _cross-side borrowing_ saat 2 tombol ditekan di sisi yang sama dan mouse tidak aktif), tombol ke-3 → **kaki belakang (`hindFoot`)**, tombol ke-4 → **ekor (`tailTip`)** dengan pantulan `18 rad/s`.
-   - **Perilaku lengkap**: _Hunting mode_ (kecepatan mouse `> 1500 px/s` → pupil slit `5×13.5` melebar jadi boba `18.8×18.8`, tubuh merunduk), _Always Hunt_, _Mouse-shake Dizzy_ (`> 6.8s` warning bintang berputar, `>= 10.0s` rebah `-83.7°` selama `6.0s`), _Scruff-shake Dizzy_, _Episodic Anger_ (`>= 260 KPM` selama `3.2s` → alis V + urat marah `4.2s`, cepat reda saat dielus `2.6×`), _Petting_ (zona elips kepala, akumulator `> 45px`), _Yawn_ (`42s` idle, durasi `2.35s`) & _Sleep/Lie_ (`45s..80s` idle, `z` setiap `2.6s`), _Scruff Drag_ (pendulum long-cat membawa keyboard + mouse/tablet skala `0.74×`), _Music Headphones_ (`0.8s` sustain / `1.8s` grace, angguk ritmis ~112 BPM), _Password Focus Privacy_, _Gamepad Mode_ (ekor melilit 3 putaran heliks), _Pen Tablet_ (ink trail 28 titik), _Trackpad_ (macOS), dan _Skin Swap_ (`2.0s` animasi tabrak kepala di [`SkinSwap.hpp`](file:///e:/cat-keyboard/KuroCat/shared/SkinSwap.hpp)).
-3. **Format Skin `.kurocat` v1/v2 & `.kurokb` v1 ([`SkinSpec.hpp`](file:///e:/cat-keyboard/KuroCat/shared/SkinSpec.hpp), [`KeyboardSkinSpec.hpp`](file:///e:/cat-keyboard/KuroCat/shared/KeyboardSkinSpec.hpp), [`PartTextureWarp.hpp`](file:///e:/cat-keyboard/KuroCat/shared/PartTextureWarp.hpp))**:
+   - **Perilaku lengkap**: _Hunting mode_ (kecepatan mouse `> 1500 px/s` → pupil slit `5×13.5` melebar jadi boba `18.8×18.8`, tubuh merunduk), _Always Hunt_, _Mouse-shake Dizzy_ (`> 6.8s` warning bintang berputar, `>= 10.0s` rebah `-83.7°` selama `6.0s`), _Scruff-shake Dizzy_, _Episodic Anger_ (`>= 260 KPM` selama `3.2s` → alis V + urat marah `4.2s`, cepat reda saat dielus `2.6×`), _Petting_ (zona elips kepala, akumulator `> 45px`), _Yawn_ (`42s` idle, durasi `2.35s`) & _Sleep/Lie_ (`45s..80s` idle, `z` setiap `2.6s`), _Scruff Drag_ (pendulum long-cat membawa keyboard + mouse/tablet skala `0.74×`), _Music Headphones_ (`0.8s` sustain / `1.8s` grace, angguk ritmis ~112 BPM), _Password Focus Privacy_, _Gamepad Mode_ (ekor melilit 3 putaran heliks), _Pen Tablet_ (ink trail 28 titik), _Trackpad_ (macOS), dan _Skin Swap_ (`2.0s` animasi tabrak kepala di [`SkinSwap.hpp`](https://github.com/chanke17/KuroCat/blob/main/shared/SkinSwap.hpp)).
+3. **Format Skin `.kurocat` v1/v2 & `.kurokb` v1 ([`SkinSpec.hpp`](https://github.com/chanke17/KuroCat/blob/main/shared/SkinSpec.hpp), [`KeyboardSkinSpec.hpp`](https://github.com/chanke17/KuroCat/blob/main/shared/KeyboardSkinSpec.hpp), [`PartTextureWarp.hpp`](https://github.com/chanke17/KuroCat/blob/main/shared/PartTextureWarp.hpp))**:
    - Data vektor murni (bukan sprite statis!): 27 slot `palette`, 19 parameter `shape`, hingga 64 `regions` (kurva Bézier kubik di-subdivisi 16 segmen), hingga 1024 `marks` (poligon & stroke dengan brush `round`/`soft`/`airbrush`/`smudge`), `partGradients`, 12 `partTextures` PNG v2 (di-warp secara analitik _ray-ellipsoid_ `256×232` untuk kepala dan _strip mesh_ untuk lengan/ekor/badan), dan hingga 8 `decorations` (stiker PNG @2x pada anchor `headTop`/`face`/`neck`/`tailTip`).
-4. **Input Capture Lintas-OS & Anti-Race Condition ([`InputEngine.hpp`](file:///e:/cat-keyboard/KuroCat/windows/src/InputEngine.hpp), [`KeyboardState.hpp`](file:///e:/cat-keyboard/KuroCat/windows/src/KeyboardState.hpp))**:
+4. **Input Capture Lintas-OS & Anti-Race Condition ([`InputEngine.hpp`](https://github.com/chanke17/KuroCat/blob/main/windows/src/InputEngine.hpp), [`KeyboardState.hpp`](https://github.com/chanke17/KuroCat/blob/main/windows/src/KeyboardState.hpp))**:
    - Windows 3-layer: Raw Input (`RIDEV_INPUTSINK | RIDEV_DEVNOTIFY`, buffer stack `256 B` zero-alloc) + thread khusus `WH_KEYBOARD_LL` (delay `40 ms`) + fallback `GetAsyncKeyState` sadar `HKL` (aman untuk layout Colemak/Dvorak) + deduplikasi 30 ms per-device + guard `80 ms` + pemulihan tombol nyangkut `200 ms` + auto-recovery `5 s`.
    - macOS: `IOHIDManager` persisten (mencegah kebocoran handle pada Karabiner-Elements) + `CGEventTap` listen-only + diskriminasi Trackpad vs Mouse via `LocationID` tanpa `IOHIDManagerOpen`.
    - Linux: XInput2 (`XI 2.2` agar menembus grab game) + kernel `evdev` + estimasi kursor Wayland + sinkronisasi HiDPI root-pixel.
-5. **Sintesis Audio Prosedural Real-Time ([`KeySound.hpp`](file:///e:/cat-keyboard/KuroCat/shared/KeySound.hpp))**:
+5. **Sintesis Audio Prosedural Real-Time ([`KeySound.hpp`](https://github.com/chanke17/KuroCat/blob/main/shared/KeySound.hpp))**:
    - 0 byte file audio! 48 kHz _damped modal cavity resonators_ + mikro-transien 0.3–0.8 ms: 4 switch (_Linear_, _Tactile_, _Clicky_, _Mahjong_), 6 varian acak per jenis (`down/up × normal/wide`), _stabilizer pitch_ `0.88×` untuk Space/Enter/Shift/Backspace/CapsLock, `PurrSynth` (~25 Hz + siklus napas asimetris `2.45s`), 24-voice polyphony + soft limiter `tanh()`, dan **auto-release perangkat audio setelah 1.5–2.0 detik hening**.
 6. **Windowing, Privasi, Streaming & Keamanan**:
    - Windows: `UpdateLayeredWindow` BGRA premultiplied + geometric hit-test click-through + 4 jalur unlock (`Alt`, `Ctrl+Alt+Shift+P`, Tray, Second-Instance) + perbaikan drag lintas-monitor `WM_DPICHANGED` + jendela non-layered terpisah untuk OBS Green Screen (`#00FF00`) + batasan drain message loop `10 ms` (anti-starvation mouse 8000 Hz).
@@ -219,7 +219,7 @@ pub struct CatCharacterSpec {
 
 ### 4.1 Kanvas Logis `360 × 320` & Proyeksi 2.5D
 
-Pertahankan kompatibilitas matematis 100% dengan [`shared/rig.json`](file:///e:/cat-keyboard/KuroCat/shared/rig.json) agar seluruh komunitas skin `.kurocat` langsung pas tanpa distorsi:
+Pertahankan kompatibilitas matematis 100% dengan [`shared/rig.json`](https://github.com/chanke17/KuroCat/blob/main/shared/rig.json) agar seluruh komunitas skin `.kurocat` langsung pas tanpa distorsi:
 
 ```rust
 pub const CANVAS_W: f32 = 360.0;
@@ -525,7 +525,7 @@ Karena karakter kucing murni vektor prosedural (tanpa `partTextures` PNG atau `a
 100% kode Rust tanpa file `.wav`/`.ogg` — hemat ukuran biner dan respons latensi < 10 ms:
 
 1. **Mechanical Switch Synthesizer (48 kHz, 6 varian per `down/up × normal/wide`)**:
-   - Port eksak model _damped modal cavity resonance_ + _micro-impact_ (`0.3–0.8 ms`) dari [`shared/KeySound.hpp`](file:///e:/cat-keyboard/KuroCat/shared/KeySound.hpp):
+   - Port eksak model _damped modal cavity resonance_ + _micro-impact_ (`0.3–0.8 ms`) dari [`shared/KeySound.hpp`](https://github.com/chanke17/KuroCat/blob/main/shared/KeySound.hpp):
      - **`Linear` (Red)**: `190 / 420 / 900 Hz` thud hangat lembut.
      - **`Tactile` (Brown)**: dua tahap — bump kayu `720 / 1250 Hz` di `t=0`, bottom-out `310 / 950 Hz` di `t=6 ms`.
      - **`Clicky` (Blue)**: klik metalik renyah `2900 / 4700 Hz` di `t=0`, bottom-out `260 / 760 Hz` di `t=8 ms`.
@@ -581,7 +581,7 @@ Karena karakter kucing murni vektor prosedural (tanpa `partTextures` PNG atau `a
 - Implementasi `cat-rig` (`rig.json`, proyeksi 2.5D dome/plane, `DeskHandedness` Right/Left-handed, jaw-line clip).
 - **Ekstraksi & Implementasi `cat-character` dari foto kucing asli pengguna** (palet bulu, pola wajah/badan/telinga/ekor, warna mata, kaus kaki cakar, proporsi tubuh).
 - Implementasi `cat-renderer` dengan `tiny-skia`: 65% mechanical keyboard (3D keycaps, solid emissive glow, 1-switch legends), 2D sliding mouse (L/R split highlight + scroll wheel), dan karakter kucing custom.
-- **Verifikasi**: `cargo test` golden test terhadap [`tests/rig/golden.tsv`](file:///e:/cat-keyboard/KuroCat/tests/rig/golden.tsv) (error `< 1e-4`), plus **render 6-Pose Preview Sheet PNG** untuk review kemiripan visual langsung dengan foto kucing pengguna!
+- **Verifikasi**: `cargo test` golden test terhadap [`tests/rig/golden.tsv`](https://github.com/chanke17/KuroCat/blob/main/tests/rig/golden.tsv) (error `< 1e-4`), plus **render 6-Pose Preview Sheet PNG** untuk review kemiripan visual langsung dengan foto kucing pengguna!
 
 ### Phase 2 — Windows Transparent Overlay & 3-Layer Global Input (Minggu 2)
 
