@@ -15,7 +15,7 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, REGDB_E_CLASSNOTREG, S_OK};
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::{
     AudioSessionStateActive, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2,
@@ -200,8 +200,10 @@ impl SmtcPoller {
             if self.pending.is_none() {
                 match GlobalSystemMediaTransportControlsSessionManager::RequestAsync() {
                     Ok(op) => self.pending = Some(op),
-                    Err(_) => {
-                        self.unsupported = true;
+                    Err(e) => {
+                        if e.code() == REGDB_E_CLASSNOTREG {
+                            self.unsupported = true;
+                        }
                         return false;
                     }
                 }
@@ -306,6 +308,8 @@ fn check_wasapi_music_peak(
             let Ok(count) = sessions.GetCount() else {
                 continue;
             };
+            let mut own_session_active = false;
+            let mut other_session_active = false;
             for i in 0..count {
                 let Ok(ctrl) = sessions.GetSession(i) else {
                     continue;
@@ -319,13 +323,20 @@ fn check_wasapi_music_peak(
                 let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
                     continue;
                 };
-                if ctrl2.IsSystemSoundsSession().is_ok() {
+                // `IsSystemSoundsSession` returns `S_OK` for system sounds and `S_FALSE` (also `is_ok()`!)
+                // for every normal application session — MUST compare strictly against `S_OK`!
+                if ctrl2.IsSystemSoundsSession() == S_OK {
                     continue;
                 }
                 let pid = match ctrl2.GetProcessId() {
-                    Ok(p) if p != 0 && p != own_pid => p,
+                    Ok(p) if p == own_pid => {
+                        own_session_active = true;
+                        continue;
+                    }
+                    Ok(p) if p != 0 => p,
                     _ => continue,
                 };
+                other_session_active = true;
                 let is_music_session = smtc_playing
                     || query_process_exe_basename(pid)
                         .as_deref()
@@ -346,6 +357,17 @@ fn check_wasapi_music_peak(
                 {
                     return true;
                 }
+            }
+
+            // Fallback for Windows 11 hardware-offloaded / APO audio drivers where per-session peak
+            // meters can stay 0.0 while SMTC reports `Playing` and the unmuted endpoint has real audio.
+            if smtc_playing
+                && (!own_session_active || other_session_active)
+                && let Ok(ep_meter) = device.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)
+                && let Ok(ep_peak) = ep_meter.GetPeakValue()
+                && ep_peak > 0.0001
+            {
+                return true;
             }
         }
         false
