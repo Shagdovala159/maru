@@ -92,8 +92,11 @@ fn draw_keycap(
     let q_br = KeyboardLayout::screen_quad_point(su1, sv1, handedness, level);
     let q_bl = KeyboardLayout::screen_quad_point(su0, sv1, handedness, level);
 
-    // Base fill: accent key vs standard key, then solid emissive press glow (video style!) + marquee
-    let mut fill = if cap.is_accent {
+    // Base fill: optional 5-row vertical gradient, else accent key vs standard key,
+    // then solid emissive press glow (video style!) + marquee
+    let mut fill = if let Some(rows) = theme.key_row_fills {
+        rows[(cap.row as usize).min(4)]
+    } else if cap.is_accent {
         theme.key_accent
     } else {
         theme.key_fill
@@ -178,6 +181,10 @@ fn draw_keycap(
     if theme.show_keycap_legends {
         let dark_ink = if press_glow > 0.45 {
             theme.key_press_glow.luminance() >= 0.48
+        } else if theme.dark_legend_text.is_some() {
+            theme.use_dark_legend()
+        } else if theme.key_row_fills.is_some() {
+            fill.luminance() >= 0.56
         } else if cap.is_accent {
             theme.key_accent.luminance() >= 0.48
         } else {
@@ -277,17 +284,23 @@ fn render_static_keyboard_cropped(
     transform: Transform,
 ) -> Option<(Pixmap, i32, i32)> {
     let depth = 6.0_f32;
-    let d_tl = KeyboardLayout::screen_quad_point(-0.015, -0.05, handedness, level);
-    let d_tr = KeyboardLayout::screen_quad_point(1.015, -0.05, handedness, level);
-    let d_br = KeyboardLayout::screen_quad_point(1.020, 1.05, handedness, level);
-    let d_bl = KeyboardLayout::screen_quad_point(-0.020, 1.05, handedness, level);
+    let left_bezel = if theme.has_mini_screen {
+        -0.078
+    } else {
+        -0.022
+    };
+    let d_tl = KeyboardLayout::screen_quad_point(left_bezel, -0.06, handedness, level);
+    let d_tr = KeyboardLayout::screen_quad_point(1.022, -0.06, handedness, level);
+    let d_br = KeyboardLayout::screen_quad_point(1.026, 1.06, handedness, level);
+    let d_bl = KeyboardLayout::screen_quad_point(left_bezel - 0.004, 1.06, handedness, level);
 
-    // Compute tight pixel bounding box around the keyboard chassis + shadow
+    // Compute tight pixel bounding box around the keyboard chassis, optional side knob, & shadow
+    let left_pad = if theme.has_mini_screen { -10.0 } else { -4.0 };
     let corners = [
-        d_tl + Vec2::new(-4.0, -4.0),
+        d_tl + Vec2::new(left_pad, -4.0),
         d_tr + Vec2::new(4.0, -4.0),
         d_br + Vec2::new(5.0, depth + 6.0),
-        d_bl + Vec2::new(-5.0, depth + 6.0),
+        d_bl + Vec2::new(left_pad - 1.0, depth + 6.0),
     ];
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
@@ -354,8 +367,22 @@ fn render_static_keyboard_cropped(
         );
     }
 
-    // 3. Top deck recessed plate
-    if let Some(deck_path) = polygon_path(&[d_tl, d_tr, d_br, d_bl]) {
+    // 3. Matte top bezel surface + recessed backlit key-well deck inside the keycap footprint
+    if let Some(top_bezel) = polygon_path(&[d_tl, d_tr, d_br, d_bl]) {
+        let bezel_col = theme.kb_base.blend(Rgba8::rgb(255, 255, 255), 0.05);
+        pm.fill_path(
+            &top_bezel,
+            &solid_paint(bezel_col),
+            FillRule::Winding,
+            local_ts,
+            None,
+        );
+    }
+    let w_tl = KeyboardLayout::screen_quad_point(0.0, 0.0, handedness, level);
+    let w_tr = KeyboardLayout::screen_quad_point(1.0, 0.0, handedness, level);
+    let w_br = KeyboardLayout::screen_quad_point(1.0, 1.0, handedness, level);
+    let w_bl = KeyboardLayout::screen_quad_point(0.0, 1.0, handedness, level);
+    if let Some(deck_path) = polygon_path(&[w_tl, w_tr, w_br, w_bl]) {
         pm.fill_path(
             &deck_path,
             &solid_paint(theme.kb_deck),
@@ -363,6 +390,144 @@ fn render_static_keyboard_cropped(
             local_ts,
             None,
         );
+    }
+
+    // 3b. Optional Ajazz-style mini OLED display + side rotary knob beside Backspace (physical top-right)
+    if theme.has_mini_screen {
+        // Side metallic rotary knob protruding slightly from the outer left bezel near Row 0
+        let k_tl = KeyboardLayout::screen_quad_point(left_bezel - 0.024, 0.77, handedness, level);
+        let k_tr = KeyboardLayout::screen_quad_point(left_bezel + 0.002, 0.77, handedness, level);
+        let k_br = KeyboardLayout::screen_quad_point(left_bezel + 0.002, 0.94, handedness, level);
+        let k_bl = KeyboardLayout::screen_quad_point(left_bezel - 0.024, 0.94, handedness, level);
+        if let Some(knob) = polygon_path(&[k_tl, k_tr, k_br, k_bl]) {
+            pm.fill_path(
+                &knob,
+                &solid_paint(Rgba8::rgb(0x2E, 0x32, 0x40)),
+                FillRule::Winding,
+                local_ts,
+                None,
+            );
+            pm.stroke_path(
+                &knob,
+                &solid_paint(Rgba8::rgb(0x11, 0x13, 0x1A)),
+                &round_stroke(0.75),
+                local_ts,
+                None,
+            );
+        }
+
+        // Recessed glossy OLED bezel housing
+        let s_tl = KeyboardLayout::screen_quad_point(-0.066, 0.74, handedness, level);
+        let s_tr = KeyboardLayout::screen_quad_point(-0.010, 0.74, handedness, level);
+        let s_br = KeyboardLayout::screen_quad_point(-0.010, 0.99, handedness, level);
+        let s_bl = KeyboardLayout::screen_quad_point(-0.066, 0.99, handedness, level);
+        if let Some(frame) = polygon_path(&[s_tl, s_tr, s_br, s_bl]) {
+            pm.fill_path(
+                &frame,
+                &solid_paint(Rgba8::rgb(0x11, 0x13, 0x1A)),
+                FillRule::Winding,
+                local_ts,
+                None,
+            );
+        }
+
+        // Glowing soft ice-blue/white mini OLED panel + tiny status accent bar
+        let g_tl = KeyboardLayout::screen_quad_point(-0.058, 0.78, handedness, level);
+        let g_tr = KeyboardLayout::screen_quad_point(-0.018, 0.78, handedness, level);
+        let g_br = KeyboardLayout::screen_quad_point(-0.018, 0.95, handedness, level);
+        let g_bl = KeyboardLayout::screen_quad_point(-0.058, 0.95, handedness, level);
+        if let Some(screen) = polygon_path(&[g_tl, g_tr, g_br, g_bl]) {
+            pm.fill_path(
+                &screen,
+                &solid_paint(Rgba8::rgb(0xE8, 0xF3, 0xFF)),
+                FillRule::Winding,
+                local_ts,
+                None,
+            );
+        }
+        let b0 = KeyboardLayout::screen_quad_point(-0.050, 0.865, handedness, level);
+        let b1 = KeyboardLayout::screen_quad_point(-0.026, 0.865, handedness, level);
+        if let Some(bar) = polyline_path(&[b0, b1]) {
+            pm.stroke_path(
+                &bar,
+                &solid_paint(Rgba8::rgb(0x74, 0xA4, 0xE8)),
+                &round_stroke(1.4),
+                local_ts,
+                None,
+            );
+        }
+
+        // Pink backlit key-well + 4 matching gradient nav-column keys (rows 1..4) beside the main block,
+        // matching the real 65%/75% Ajazz right column beneath the mini OLED display!
+        let nw_tl = KeyboardLayout::screen_quad_point(-0.066, 0.0, handedness, level);
+        let nw_tr = KeyboardLayout::screen_quad_point(0.0, 0.0, handedness, level);
+        let nw_br = KeyboardLayout::screen_quad_point(0.0, 0.74, handedness, level);
+        let nw_bl = KeyboardLayout::screen_quad_point(-0.066, 0.74, handedness, level);
+        if let Some(nav_well) = polygon_path(&[nw_tl, nw_tr, nw_br, nw_bl]) {
+            pm.fill_path(
+                &nav_well,
+                &solid_paint(theme.kb_deck),
+                FillRule::Winding,
+                local_ts,
+                None,
+            );
+        }
+        let nav_rows = theme.key_row_fills.unwrap_or([theme.key_fill; 5]);
+        for (row, &row_fill) in nav_rows.iter().enumerate().skip(1) {
+            let v0 = (row as f32) / 5.0 + 0.014;
+            let v1 = (row as f32 + 1.0) / 5.0 - 0.014;
+            let sv0 = 1.0 - v1;
+            let sv1 = 1.0 - v0;
+            let su0 = -0.064_f32;
+            let su1 = -0.006_f32;
+            let shades = keycap_shades(row_fill);
+            let q_tl = KeyboardLayout::screen_quad_point(su0, sv0, handedness, level);
+            let q_tr = KeyboardLayout::screen_quad_point(su1, sv0, handedness, level);
+            let q_br = KeyboardLayout::screen_quad_point(su1, sv1, handedness, level);
+            let q_bl = KeyboardLayout::screen_quad_point(su0, sv1, handedness, level);
+            if let Some(skirt) = polygon_path(&[q_tl, q_tr, q_br, q_bl]) {
+                pm.fill_path(
+                    &skirt,
+                    &solid_paint(shades.skirt),
+                    FillRule::Winding,
+                    local_ts,
+                    None,
+                );
+                pm.stroke_path(
+                    &skirt,
+                    &solid_paint(theme.key_border),
+                    &round_stroke(0.55),
+                    local_ts,
+                    None,
+                );
+            }
+            let t_tl =
+                KeyboardLayout::screen_quad_point(su0 + 0.004, sv0 + 0.012, handedness, level);
+            let t_tr =
+                KeyboardLayout::screen_quad_point(su1 - 0.004, sv0 + 0.012, handedness, level);
+            let t_br =
+                KeyboardLayout::screen_quad_point(su1 - 0.004, sv1 - 0.044, handedness, level);
+            let t_bl =
+                KeyboardLayout::screen_quad_point(su0 + 0.004, sv1 - 0.044, handedness, level);
+            if let Some(top) = polygon_path(&[t_tl, t_tr, t_br, t_bl]) {
+                pm.fill_path(
+                    &top,
+                    &solid_paint(shades.top),
+                    FillRule::Winding,
+                    local_ts,
+                    None,
+                );
+            }
+            if let Some(hi) = polyline_path(&[t_tl, t_tr]) {
+                pm.stroke_path(
+                    &hi,
+                    &solid_paint(Rgba8::rgba(255, 255, 255, shades.highlight_alpha)),
+                    &round_stroke(0.55),
+                    local_ts,
+                    None,
+                );
+            }
+        }
     }
 
     // 4. All resting keycaps

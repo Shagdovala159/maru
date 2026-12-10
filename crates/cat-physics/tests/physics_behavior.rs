@@ -1,7 +1,7 @@
-use cat_character::DeskTheme;
+use cat_character::{CatCharacterSpec, DeskTheme};
 use cat_input_state::{InputState, MouseButton};
 use cat_physics::{CatPhysics, PhysicsConfig, RenderedPoseKey, Spring1D, WindowBounds};
-use cat_renderer::ParticleKind;
+use cat_renderer::{CatHitZone, CatPose, CatRenderer, ParticleKind};
 use cat_rig::{
     DeskHandedness, GamepadInput, GamepadKey, GamepadLayout, GamepadMode, PhysicalKey, TabletMode,
     Vec2,
@@ -43,6 +43,61 @@ fn springs_snap_to_equilibrium_and_stay_stable_at_low_fps() {
     advance(&mut phys, &input, &cfg, &mut now, 1.5, 0.10);
     assert!(phys.is_sane());
     assert!((phys.mouse_press_left.value - 1.0).abs() < 0.05);
+}
+
+#[test]
+fn bounce_compresses_rebounds_and_settles_even_after_a_chord() {
+    let mut phys = CatPhysics::default();
+    let input = InputState::new();
+    let cfg = PhysicsConfig::default();
+    let mut now = 1.0;
+    for key in [
+        PhysicalKey::A,
+        PhysicalKey::J,
+        PhysicalKey::D,
+        PhysicalKey::K,
+    ] {
+        phys.trigger_key_down(key, None, 1, &cfg, now);
+    }
+    let mut low = 1.0_f32;
+    let mut high = 1.0_f32;
+    for _ in 0..72 {
+        advance(&mut phys, &input, &cfg, &mut now, 1.0 / 60.0, 1.0 / 60.0);
+        low = low.min(phys.body_squash.value);
+        high = high.max(phys.body_squash.value);
+    }
+    assert!((0.76..0.90).contains(&low));
+    assert!((1.03..1.12).contains(&high));
+    assert!((phys.body_squash.value - 1.0).abs() < 0.004);
+}
+
+#[test]
+fn idle_hop_is_smooth_then_stops_for_sleep_even_without_input() {
+    let mut phys = CatPhysics::default();
+    let input = InputState::new();
+    let cfg = PhysicsConfig::default();
+    let mut now = 0.0;
+    let mut saw_hop = false;
+    while now < 85.0 {
+        let dt = phys.desired_frame_interval(&input, true, false, now);
+        if now < 5.0 && phys.body_squash.value < 0.94 {
+            saw_hop = true;
+            assert_eq!(dt, 1.0 / 60.0);
+        }
+        if now > 42.0 {
+            assert!((phys.body_squash.value - 1.0).abs() < 0.001);
+        }
+        now += dt;
+        phys.step(
+            dt as f32,
+            &input,
+            &cfg,
+            WindowBounds::default(),
+            (180, 160),
+            now,
+        );
+    }
+    assert!(saw_hop && phys.lie_intensity.value > 0.995);
 }
 
 #[test]
@@ -124,6 +179,24 @@ fn four_limb_nkro_tuck_paw_and_left_handed_desk() {
         t,
     );
     assert!(lh_phys.left_paw_on_mouse);
+}
+
+#[test]
+fn hovering_the_curved_tail_tip_triggers_a_flick_on_either_side() {
+    let spec = CatCharacterSpec::maru();
+    for (handedness, side) in [
+        (DeskHandedness::RightHanded, 1.0),
+        (DeskHandedness::LeftHanded, -1.0),
+    ] {
+        let mut physics = CatPhysics::new(handedness);
+        let pose = CatPose::with_handedness(handedness);
+        let seat = handedness.seat_anchor();
+        physics.update_tail_hover(Some(seat + Vec2::new(side * 80.0, -65.0)), &pose, &spec);
+        assert_eq!(physics.tail_agility.target, 0.0);
+        physics.update_tail_hover(Some(seat + Vec2::new(side * 106.0, -29.0)), &pose, &spec);
+        assert_eq!(physics.tail_agility.target, 1.0);
+        assert!(physics.tail_flick.y.target > 0.0);
+    }
 }
 
 #[test]
@@ -224,6 +297,64 @@ fn episodic_anger_triggers_at_high_kpm_and_petting_soothes_faster() {
     let pose = phys.export_pose(&input, &cfg);
     assert!(pose.particles.iter().any(|p| p.kind == ParticleKind::Heart));
     assert!(phys.anger_intensity.value < 0.25);
+}
+
+#[test]
+fn sleep_transition_stays_fluid_and_the_resting_cheek_can_be_petted() {
+    let mut input = InputState::new();
+    input.last_mouse_move_time = 0.0;
+    for (handedness, side) in [
+        (DeskHandedness::RightHanded, -1.0),
+        (DeskHandedness::LeftHanded, 1.0),
+    ] {
+        let cfg = PhysicsConfig {
+            handedness,
+            ..PhysicsConfig::default()
+        };
+        let mut phys = CatPhysics::new(handedness);
+        let mut now = 0.0;
+        let mut saw_curl = false;
+        let mut saw_sleep_z = false;
+        while now < 84.0 {
+            let dt = phys.desired_frame_interval(&input, true, false, now);
+            let pose = phys.export_pose(&input, &cfg);
+            if (0.15..0.85).contains(&pose.lie_intensity) {
+                assert!(dt <= 1.0 / 30.0);
+                saw_curl = true;
+            }
+            if pose.lie_intensity > 0.998
+                && pose.sleepiness >= 0.98
+                && pose
+                    .particles
+                    .iter()
+                    .any(|p| p.kind == ParticleKind::SleepZ)
+            {
+                assert_eq!(dt, 0.1);
+                saw_sleep_z = true;
+            }
+            now += dt;
+            phys.step(
+                dt as f32,
+                &input,
+                &cfg,
+                WindowBounds::default(),
+                (180, 160),
+                now,
+            );
+        }
+        assert!(saw_curl && saw_sleep_z);
+        let cheek = handedness.seat_anchor() + Vec2::new(side * 47.0, -21.0);
+        assert_eq!(
+            CatRenderer::hit_test(
+                cheek,
+                &phys.export_pose(&input, &cfg),
+                &CatCharacterSpec::maru()
+            ),
+            CatHitZone::Head
+        );
+        phys.trigger_key_down(PhysicalKey::A, None, 1, &cfg, now);
+        assert!(phys.export_pose(&input, &cfg).effective_eye_closure() > 0.99);
+    }
 }
 
 #[test]
@@ -331,6 +462,56 @@ fn scruff_drag_shake_dizzy_and_pose_dirty_skip_and_nan_healing() {
     );
     assert!(phys.is_sane());
     assert_eq!(phys.total_pet_sessions, 42);
+}
+
+#[test]
+fn lifted_cat_dangles_without_desk_and_returns_to_it_on_release() {
+    let spec = CatCharacterSpec::maru();
+    let cream = DeskTheme::cozy_cream_lime();
+    let mint = DeskTheme::pastel_mint();
+    let input = InputState::new();
+    let mut renderer = CatRenderer::new(None);
+    for handedness in [DeskHandedness::RightHanded, DeskHandedness::LeftHanded] {
+        let cfg = PhysicsConfig {
+            handedness,
+            ..PhysicsConfig::default()
+        };
+        let mut physics = CatPhysics::new(handedness);
+        let mut now = 0.0;
+        physics.set_dragging(true, 0.0, 0.0);
+        advance(&mut physics, &input, &cfg, &mut now, 1.0, 1.0 / 60.0);
+        let held = physics.export_pose(&input, &cfg);
+        let cat = renderer.render_to_pixmap(&held, &spec, &cream, 1.0, None);
+        let recolored = renderer.render_to_pixmap(&held, &spec, &mint, 1.0, None);
+        assert!(cat.data() == recolored.data());
+        assert!(cat.pixels()[240 * 360..].iter().all(|p| p.alpha() == 0));
+
+        advance(&mut physics, &input, &cfg, &mut now, 0.30, 1.0 / 60.0);
+        let later = physics.export_pose(&input, &cfg);
+        assert!(held.left_paw.distance(later.left_paw) > 1.0);
+        assert!(held.right_paw.distance(later.right_paw) > 1.0);
+        // Vary only the tail phase to verify the visible tip still moves on a stationary hold.
+        let wag = CatPose {
+            tail_phase: later.tail_phase,
+            ..held
+        };
+        let wagged = renderer.render_to_pixmap(&wag, &spec, &cream, 1.0, None);
+        let outer_x = if handedness == DeskHandedness::RightHanded {
+            232
+        } else {
+            80
+        };
+        assert!(
+            (192..230)
+                .any(|y| (outer_x..outer_x + 48).any(|x| cat.pixel(x, y) != wagged.pixel(x, y)))
+        );
+
+        physics.set_dragging(false, 0.0, 0.0);
+        advance(&mut physics, &input, &cfg, &mut now, 1.0, 1.0 / 60.0);
+        let seated = physics.export_pose(&input, &cfg);
+        let desk = renderer.render_to_pixmap(&seated, &spec, &cream, 1.0, None);
+        assert!(desk.pixel(180, 266).is_some_and(|p| p.alpha() == 255));
+    }
 }
 
 #[test]

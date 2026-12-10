@@ -99,7 +99,7 @@ impl Default for AppConfig {
             gamepad_mode: GamepadMode::Auto,
             obs_capture_mode: ObsCaptureMode::Off,
             obs_hide_desktop: false,
-            theme: DeskTheme::cozy_cream_lime(),
+            theme: DeskTheme::sakura_plum_gradient(),
             audio: AudioConfig::default(),
         }
     }

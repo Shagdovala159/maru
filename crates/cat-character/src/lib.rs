@@ -149,14 +149,14 @@ impl CatCharacterSpec {
         Self {
             name: "Maru",
             proportions: CatProportions {
-                body_width: 1.20,
-                head_scale: 1.03,
-                cheek_fullness: 1.10,
+                body_width: 1.05,
+                head_scale: 1.04,
+                cheek_fullness: 0.94,
                 neck_width: 1.08,
-                ear_size: 1.06,
-                ear_base_width: 1.04,
-                ear_pointiness: 1.15,
-                ear_spacing: 1.02,
+                ear_size: 1.00,
+                ear_base_width: 0.86,
+                ear_pointiness: 1.22,
+                ear_spacing: 0.85,
                 tail_length: 1.05,
                 tail_thickness: 1.18,
                 paw_stagger: 0.20,
@@ -171,8 +171,8 @@ impl CatCharacterSpec {
                     Rgba8::rgb(0x80, 0x79, 0x6D),
                     Rgba8::rgb(0x62, 0x5C, 0x52),
                 ],
-                stripe_dark: Rgba8::rgb(0x25, 0x23, 0x21),
-                stripe_soft: Rgba8::rgb(0x52, 0x4C, 0x44),
+                stripe_dark: Rgba8::rgb(0x3C, 0x34, 0x2E),
+                stripe_soft: Rgba8::rgb(0x63, 0x57, 0x4C),
                 fur_highlight: Rgba8::rgb(0xB3, 0xAA, 0x9B),
                 belly_outer: Rgba8::rgb(0xCC, 0xB7, 0x96),
                 belly_core: Rgba8::rgb(0xDF, 0xCE, 0xB0),
@@ -190,7 +190,7 @@ impl CatCharacterSpec {
                 nose_rim: Rgba8::rgb(0x4A, 0x3B, 0x36),
                 mouth: Rgba8::rgba(0x4E, 0x45, 0x3F, 0xBA),
                 whiskers: Rgba8::rgba(0xF3, 0xF1, 0xEB, 0xDA),
-                outline: Rgba8::rgba(0x2A, 0x27, 0x24, 0xCC),
+                outline: Rgba8::rgba(0x39, 0x2F, 0x29, 0xE6),
                 heart_color: Rgba8::rgb(0xFA, 0xD2, 0x4D),
             },
             eyes: EyeAppearance {
@@ -227,12 +227,53 @@ pub struct DeskTheme {
     pub scroll_glow: Rgba8,
     /// 1-switch setting to toggle printed QWERTY legends on keycaps.
     pub show_keycap_legends: bool,
-    /// Override dark/light legend ink; `None` chooses automatically from `key_fill` luminance.
+    /// Override dark/light legend ink; `None` chooses automatically from each key's fill luminance.
     pub dark_legend_text: Option<bool>,
+    /// Optional 5-row vertical gradient keycap fills (Row 0 Esc/Numbers -> Row 4 Spacebar).
+    #[serde(default)]
+    pub key_row_fills: Option<[Rgba8; 5]>,
+    /// Optional Ajazz-style mini OLED display & side rotary knob on the top-right physical corner.
+    #[serde(default)]
+    pub has_mini_screen: bool,
+}
+
+impl Default for DeskTheme {
+    fn default() -> Self {
+        Self::sakura_plum_gradient()
+    }
 }
 
 impl DeskTheme {
-    /// Video default aesthetic: charcoal case, creamy keycaps, warm orange accents, bright lime press glow.
+    /// Default theme modeled after the 5-row slate-plum to pastel sakura-pink gradient 65% board,
+    /// matte black chassis, glowing rose-pink backlit deck, and mini OLED screen + rotary knob.
+    pub fn sakura_plum_gradient() -> Self {
+        Self {
+            name: "Sakura Plum Gradient".into(),
+            kb_base: Rgba8::rgb(0x1C, 0x1E, 0x26),
+            kb_deck: Rgba8::rgb(0xF2, 0x94, 0xBF),
+            key_fill: Rgba8::rgb(0xC2, 0x8D, 0xA9),
+            key_border: Rgba8::rgba(0x2E, 0x20, 0x35, 0xBA),
+            key_accent: Rgba8::rgb(0xF5, 0x82, 0xB8),
+            mouse_body: Rgba8::rgb(0x26, 0x28, 0x33),
+            mouse_border: Rgba8::rgb(0x14, 0x15, 0x1D),
+            scroll_wheel: Rgba8::rgb(0xF2, 0xA7, 0xCA),
+            key_press_glow: Rgba8::rgb(0xFF, 0x6B, 0xB5),
+            mouse_click_glow: Rgba8::rgb(0xFF, 0x78, 0xBC),
+            scroll_glow: Rgba8::rgb(0xFF, 0x78, 0xBC),
+            show_keycap_legends: false,
+            dark_legend_text: None,
+            key_row_fills: Some([
+                Rgba8::rgb(0x57, 0x5E, 0x78), // Row 0: Esc & Numbers (dark smoky slate-plum)
+                Rgba8::rgb(0x8E, 0x7A, 0x9E), // Row 1: QWERTY (dusty twilight lavender)
+                Rgba8::rgb(0xC2, 0x8D, 0xA9), // Row 2: ASDF (muted mauve-rose)
+                Rgba8::rgb(0xE4, 0xB5, 0xCE), // Row 3: ZXCV (soft pastel blush pink)
+                Rgba8::rgb(0xF8, 0xDB, 0xF0), // Row 4: Spacebar & Bottom (pale sakura pink)
+            ]),
+            has_mini_screen: true,
+        }
+    }
+
+    /// Video aesthetic: charcoal case, creamy keycaps, warm orange accents, bright lime press glow.
     pub fn cozy_cream_lime() -> Self {
         Self {
             name: "Cozy Cream & Lime".into(),
@@ -249,6 +290,8 @@ impl DeskTheme {
             scroll_glow: Rgba8::rgb(0xF5, 0x9D, 0x2A),
             show_keycap_legends: false,
             dark_legend_text: None,
+            key_row_fills: None,
+            has_mini_screen: false,
         }
     }
 
@@ -269,6 +312,8 @@ impl DeskTheme {
             scroll_glow: Rgba8::rgb(0x34, 0xC7, 0x7B),
             show_keycap_legends: true,
             dark_legend_text: None,
+            key_row_fills: None,
+            has_mini_screen: false,
         }
     }
 
@@ -289,6 +334,8 @@ impl DeskTheme {
             scroll_glow: Rgba8::rgb(0x4F, 0xC3, 0xF7),
             show_keycap_legends: true,
             dark_legend_text: None,
+            key_row_fills: None,
+            has_mini_screen: false,
         }
     }
 
@@ -309,6 +356,8 @@ impl DeskTheme {
             scroll_glow: Rgba8::rgb(0xC4, 0xF0, 0x40),
             show_keycap_legends: true,
             dark_legend_text: Some(false),
+            key_row_fills: None,
+            has_mini_screen: false,
         }
     }
 
@@ -329,6 +378,8 @@ impl DeskTheme {
             scroll_glow: Rgba8::rgb(0xE0, 0x6B, 0x3D),
             show_keycap_legends: true,
             dark_legend_text: Some(true),
+            key_row_fills: None,
+            has_mini_screen: false,
         }
     }
 

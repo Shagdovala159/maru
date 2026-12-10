@@ -217,8 +217,9 @@ impl OverlayDelegate for LiveMaruApp {
         }
     }
 
-    fn on_hover_point(&mut self, canvas_pt: Option<Vec2>, cfg: &AppConfig) {
-        self.physics.update_tail_hover(canvas_pt, cfg.handedness);
+    fn on_hover_point(&mut self, canvas_pt: Option<Vec2>, _cfg: &AppConfig) {
+        self.physics
+            .update_tail_hover(canvas_pt, &self.pose, &self.spec);
     }
 
     fn step(

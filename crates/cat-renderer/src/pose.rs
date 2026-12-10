@@ -1,4 +1,7 @@
-use cat_rig::{DeskHandedness, GamepadPose, PhysicalKey, Vec2};
+use cat_rig::{
+    DeskHandedness, GamepadPose, HEAD_REST_Y, HEAD_SHIFT_PER_YAW, PhysicalKey, Vec2, lerpf,
+    smooth01, smoothstep,
+};
 use std::collections::HashMap;
 
 /// Single decaying ink stroke sample drawn on Maru's 2.5D Pen Tablet.
@@ -215,6 +218,14 @@ impl Default for CatPose {
     }
 }
 
+pub fn lying_head_offset(handedness: DeskHandedness, lie_intensity: f32) -> Vec2 {
+    let x = match handedness {
+        DeskHandedness::RightHanded => -27.0,
+        DeskHandedness::LeftHanded => 27.0,
+    };
+    Vec2::new(x, 69.0) * smooth01(lie_intensity)
+}
+
 impl CatPose {
     pub fn with_handedness(handedness: DeskHandedness) -> Self {
         Self {
@@ -228,7 +239,37 @@ impl CatPose {
 
     #[inline]
     pub fn breathing_offset(&self) -> f32 {
-        (self.time * 2.1).sin() * 1.6
+        let awake = (self.time * 2.1).sin() * 1.6;
+        if self.lie_intensity <= 0.0 {
+            return awake;
+        }
+        lerpf(
+            awake,
+            (self.time * 1.45).sin() * 1.15,
+            smooth01(self.lie_intensity),
+        )
+    }
+
+    pub(crate) fn seated_anchor(&self) -> Vec2 {
+        let lie = smooth01(self.lie_intensity);
+        let lift = (self.body_squash - 1.0).clamp(0.0, 0.12) * 90.0 * (1.0 - lie);
+        self.handedness.seat_anchor() + Vec2::new(self.body_shift_x, lie * 10.0 - lift)
+    }
+
+    pub(crate) fn seated_head_center(&self) -> Vec2 {
+        let compression = (1.0 - self.hunt_intensity * 0.11 - self.body_squash).clamp(-0.2, 0.24);
+        let bounce = compression * 102.0 * (1.0 - smooth01(self.lie_intensity));
+        Vec2::new(
+            self.handedness.seat_anchor().x
+                + self.body_shift_x
+                + self.body_tilt * 36.0
+                + self.head_yaw * HEAD_SHIFT_PER_YAW,
+            HEAD_REST_Y
+                + bounce
+                + self.head_offset_y
+                + self.head_pitch * 4.8
+                + self.breathing_offset() * 1.1,
+        ) + lying_head_offset(self.handedness, self.lie_intensity)
     }
 
     #[inline]
@@ -248,7 +289,10 @@ impl CatPose {
         }
         self.blink_progress
             .max(self.pet_head_intensity.max(self.pet_body_intensity * 0.62))
-            .max((self.sleepiness * 0.92).max(self.yawn_amount * 0.96))
+            .max(
+                smoothstep(0.0, 0.8, self.sleepiness.max(self.lie_intensity))
+                    .max(self.yawn_amount * 0.96),
+            )
             .min(1.0)
     }
 

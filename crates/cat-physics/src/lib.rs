@@ -10,12 +10,16 @@ pub use config::{PhysicsConfig, WindowBounds};
 pub use pose_key::RenderedPoseKey;
 pub use spring::{Spring1D, Spring2D, substep_params};
 
+use cat_character::CatCharacterSpec;
 use cat_input_state::{InputState, MouseButton};
-use cat_renderer::{CatPose, FloatingPill, Particle, ParticleKind, TabletStrokePoint};
+use cat_renderer::{
+    CatPose, FloatingPill, Particle, ParticleKind, TabletStrokePoint, tail_hover_point,
+};
 use cat_rig::{
     CANVAS_HEIGHT, CANVAS_WIDTH, DeskHandedness, GamepadBoard, GamepadMode, GamepadPose,
     KeyboardLayout, PhysicalKey, STYLUS_BARREL_GRIP_DISTANCE, STYLUS_BASE_ANGLE_LEFT_HANDED,
-    STYLUS_BASE_ANGLE_RIGHT_HANDED, TabletMode, Vec2, eval_cubic, smooth01, tablet_quad_point,
+    STYLUS_BASE_ANGLE_RIGHT_HANDED, TabletMode, Vec2, lerpf, smooth01, smoothstep,
+    tablet_quad_point,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -136,6 +140,7 @@ pub struct CatPhysics {
     pub pet_head_intensity: f32,
     pub pet_body_intensity: f32,
     pub sleepiness: f32,
+    idle_bounce_timer: f32,
     pub yawn_amount: f32,
     pub cozy_smile_intensity: f32,
     pub total_pet_sessions: u64,
@@ -278,6 +283,7 @@ impl CatPhysics {
             pet_head_intensity: 0.0,
             pet_body_intensity: 0.0,
             sleepiness: 0.0,
+            idle_bounce_timer: 1.6,
             yawn_amount: 0.0,
             cozy_smile_intensity: 0.0,
             total_pet_sessions: 0,
@@ -360,6 +366,13 @@ impl CatPhysics {
         self.password_focused = focused;
     }
 
+    fn bounce(&mut self, kick: f32) {
+        // Ease off near full compression so a chord and a rapid roll stay springy.
+        let room = smoothstep(0.76, 0.96, self.body_squash.value);
+        self.body_squash.velocity = (self.body_squash.velocity - kick * room).max(-3.6 * room);
+        self.idle_bounce_timer = 3.8;
+    }
+
     /// Triggers a physical key press (impulse kicks, glow, floating pill, optional cozy milestone).
     pub fn trigger_key_down(
         &mut self,
@@ -391,7 +404,7 @@ impl CatPhysics {
             self.head_tilt.velocity += 1.4;
         }
 
-        self.body_squash.velocity -= 1.3;
+        self.bounce(3.1);
         self.pupil_scale.target = 1.16;
         self.sleepiness = 0.0;
 
@@ -455,6 +468,9 @@ impl CatPhysics {
         }
 
         self.sleepiness = 0.0;
+        if !self.password_focused {
+            self.bounce(2.7);
+        }
         let mouse_arm = match cfg.handedness {
             DeskHandedness::RightHanded => &mut self.left_paw,
             DeskHandedness::LeftHanded => &mut self.right_paw,
@@ -528,59 +544,32 @@ impl CatPhysics {
             self.scruff_drag_accum_y = 0.0;
             if was_dragging {
                 // Soft landing squash bounce
-                self.body_squash.velocity -= 2.4;
+                self.bounce(3.6);
                 self.head_offset_y.velocity += 78.0;
             }
         }
     }
 
     /// Checks whether the hover pointer is close (`< 24 px`) to Maru's Bezier tail and flicks away.
-    pub fn update_tail_hover(&mut self, canvas_pt: Option<Vec2>, handedness: DeskHandedness) {
+    pub fn update_tail_hover(
+        &mut self,
+        canvas_pt: Option<Vec2>,
+        pose: &CatPose,
+        spec: &CatCharacterSpec,
+    ) {
         let Some(cp) = canvas_pt else {
             return;
         };
         if self.tail_typing.value >= 0.25 || self.is_scruff_dragging {
             return;
         }
-        let dir = match handedness {
+        let dir = match pose.handedness {
             DeskHandedness::RightHanded => 1.0_f32,
             DeskHandedness::LeftHanded => -1.0_f32,
         };
-        let seat = handedness.seat_anchor() + Vec2::new(self.body_shift_x.value, 0.0);
-        let hunt = self.hunt_intensity.value.clamp(0.0, 1.0);
-        let agility = self.tail_agility.value.clamp(0.0, 1.0);
-        let wag1 = self.tail_phase.sin() * (8.0 + hunt * 5.5 + agility * 4.0);
-        let wag2 = (self.tail_phase * 1.3).cos() * (6.0 + hunt * 4.5 + agility * 3.5);
-        let hunt_drop = hunt * 14.0;
-        let flick = self.tail_flick.point();
-        let curl = self.tail_curl.value;
-
-        let root = Vec2::new(seat.x + dir * 34.0, seat.y - 6.0);
-        let c1 = Vec2::new(
-            seat.x + dir * 64.0 + flick.x * 0.25,
-            seat.y + 2.0 + wag1 * 0.35 + hunt_drop * 0.4 + flick.y * 0.22 + curl * 0.35,
-        );
-        let c2 = Vec2::new(
-            seat.x + dir * (66.0 + wag2 * 0.4) + flick.x * 0.65 - dir * curl * 0.45,
-            seat.y - 26.0 + wag1 * 0.7 + hunt_drop + flick.y * 0.60 - curl * 0.55,
-        );
-        let tip = Vec2::new(
-            seat.x + dir * (91.0 + wag2 * 0.5) + flick.x,
-            seat.y - 30.0 + wag1 * 0.85 + hunt_drop + flick.y,
-        );
-
-        let mut best_dist = f32::INFINITY;
-        let mut best_pt = tip;
-        for t in [0.35_f32, 0.58, 0.80, 1.0] {
-            let pt = eval_cubic(root, c1, c2, tip, t);
-            let d = pt.distance(cp);
-            if d < best_dist {
-                best_dist = d;
-                best_pt = pt;
-            }
-        }
-
-        if best_dist < 24.0 {
+        if let Some(best_pt) = tail_hover_point(cp, pose, spec)
+            && best_pt.distance(cp) < 24.0
+        {
             let away = best_pt - cp;
             let len = away.length();
             let (ax, ay) = if len < 1.0 {
@@ -751,13 +740,16 @@ impl CatPhysics {
         let last_any = input
             .last_key_activity_time
             .max(input.last_mouse_move_time)
+            .max(input.last_mouse_click_time)
             .max(input.last_gamepad_activity_time)
             .max(self.last_pet_time)
             .max(self.last_scroll_time);
-        let idle_sec = if !cfg.always_hunt && last_any > -50.0 {
+        let idle_sec = if cfg.always_hunt || self.is_scruff_dragging {
+            0.0
+        } else if last_any > -50.0 {
             (now - last_any).max(0.0)
         } else {
-            0.0
+            f64::from(self.time)
         };
 
         if active_keys.is_empty()
@@ -798,10 +790,14 @@ impl CatPhysics {
                     self.sleep_z_cooldown = 2.6;
                     self.push_particle(ActiveParticle {
                         kind: ParticleKind::SleepZ,
-                        pos: Vec2::new(seat.x + 42.0, 100.0),
-                        vel: Vec2::new(12.0, -18.0),
+                        pos: Vec2::new(seat.x + 47.0, 85.0)
+                            + cat_renderer::pose::lying_head_offset(
+                                cfg.handedness,
+                                self.lie_intensity.value,
+                            ),
+                        vel: Vec2::new(6.0, -13.0),
                         age: 0.0,
-                        lifetime: 1.15,
+                        lifetime: 1.8,
                         sway_phase: 0.0,
                     });
                 }
@@ -1174,19 +1170,34 @@ impl CatPhysics {
 
         if scruff > 0.24 {
             let scruff_s = smooth01(scruff);
-            let lift_seat_y = seat.y - scruff_s * 44.0;
-            let l_sway = self.scruff_swing.value * 24.0 + (self.time * 7.6).sin() * 3.0;
-            let l_bob = (self.time * 7.6).cos() * 2.2;
-            let r_sway = self.scruff_swing.value * 24.0 + (self.time * 7.6 + 2.1).sin() * 3.0;
-            let r_bob = (self.time * 7.6 + 2.1).cos() * 2.2;
-            self.left_paw.set_target(Vec2::new(
-                seat.x + self.body_shift_x.value - 20.0 + l_sway,
-                lift_seat_y + 24.0 + l_bob,
-            ));
-            self.right_paw.set_target(Vec2::new(
-                seat.x + self.body_shift_x.value + 16.0 + r_sway,
-                lift_seat_y + 24.0 + r_bob,
-            ));
+            let head_shift = match cfg.handedness {
+                DeskHandedness::RightHanded => -17.0,
+                DeskHandedness::LeftHanded => 17.0,
+            };
+            let lag = self.scruff_swing.value * -19.0;
+            let bob = self.scruff_swing_y.value * 6.0;
+            for (paw, rest, side, phase) in [
+                (
+                    &mut self.left_paw,
+                    cfg.handedness.left_paw_rest(),
+                    -1.0,
+                    0.0,
+                ),
+                (
+                    &mut self.right_paw,
+                    cfg.handedness.right_paw_rest(),
+                    1.0,
+                    1.8,
+                ),
+            ] {
+                let beat = self.time * 5.4 + phase;
+                let wrist = seat
+                    + Vec2::new(
+                        head_shift + side * 27.0 + lag + beat.sin() * 5.5,
+                        -19.0 + side * 1.8 + bob + beat.cos() * 1.8,
+                    );
+                paw.set_target(rest.lerp(wrist, scruff_s));
+            }
             self.hind_foot.set_target(cfg.handedness.hind_foot_rest());
             self.hind_foot_active.target = 0.0;
             self.left_paw_active = true;
@@ -1411,13 +1422,37 @@ impl CatPhysics {
         self.body_tilt.target =
             target_body_tilt.clamp(-0.12, 0.12) + self.scruff_swing.value * scruff;
         self.body_squash.target = 1.0 - hunt * 0.11 + scruff * 0.16;
+        let playful_idle = active_keys.is_empty()
+            && now - last_any > 1.2
+            && idle_sec < 38.0
+            && self.sleepiness < 0.05
+            && !self.password_focused
+            && !self.gamepad.active
+            && !self.tablet_active
+            && !input.left_mouse_down
+            && !input.right_mouse_down
+            && !input.middle_mouse_down
+            && hunt
+                .max(scruff)
+                .max(dizzy)
+                .max(anger)
+                .max(self.music_intensity)
+                < 0.05;
+        if playful_idle {
+            self.idle_bounce_timer -= dt;
+            if self.idle_bounce_timer <= 0.0 {
+                self.bounce(2.6);
+            }
+        } else {
+            self.idle_bounce_timer = 1.6;
+        }
         self.head_offset_y.target = if self.left_paw_active || self.right_paw_active {
             3.5
         } else {
             self.sleepiness * 5.0 + hunt * 10.5
         } - scruff * 10.0;
         self.ear_fold.target = (self.pet_head_intensity * 0.7).max(self.pet_body_intensity * 0.45)
-            + self.sleepiness * 0.25
+            + self.sleepiness * 0.48
             - hunt * 0.18
             + scruff * 0.35
             + anger * 0.45
@@ -1426,7 +1461,8 @@ impl CatPhysics {
 
         self.body_shift_x.step(dt, 140.0, 18.0);
         self.body_tilt.step(dt, 140.0, 18.0);
-        self.body_squash.step(dt, 280.0, 18.0);
+        self.body_squash
+            .step(dt, 205.0, 8.5 + 10.0 * self.sleepiness);
         self.head_offset_y.step(dt, 180.0, 19.0);
         self.ear_fold.step(dt, 120.0, 16.0);
         self.ear_twitch.step(dt, 320.0, 16.0);
@@ -1534,13 +1570,13 @@ impl CatPhysics {
         let music_nod = self.music_phase.sin().abs() * 0.14 * music_rhythm;
         let music_sway = (self.music_phase * 0.5).sin() * 0.068 * music_rhythm;
 
-        if self.sleepiness > 0.45 {
-            self.head_yaw.target = 0.0;
-            self.head_pitch.target = 0.45 * self.sleepiness;
-        } else {
-            self.head_yaw.target = look_x.clamp(-1.0, 1.0);
-            self.head_pitch.target = (look_y + music_nod).clamp(-1.0, 1.0);
-        }
+        let drowsy = smoothstep(0.28, 0.70, self.sleepiness);
+        self.head_yaw.target = look_x.clamp(-1.0, 1.0) * (1.0 - drowsy);
+        self.head_pitch.target = lerpf(
+            (look_y + music_nod).clamp(-1.0, 1.0),
+            0.45 * self.sleepiness,
+            drowsy,
+        );
         let head_stiff = 88.0 + hunt * 75.0;
         let head_damp = 14.5 + hunt * 4.5;
         self.head_yaw.step(dt, head_stiff, head_damp);
@@ -1550,7 +1586,12 @@ impl CatPhysics {
             self.head_tilt.target = self.body_tilt.target * 0.45
                 + self.head_yaw.value * (0.11 + hunt * 0.05)
                 - self.head_yaw.value * self.head_pitch.value * 0.04
-                + lie * 0.12
+                + lie
+                    * if cfg.handedness == DeskHandedness::RightHanded {
+                        -0.24
+                    } else {
+                        0.24
+                    }
                 + music_sway;
         }
         self.head_tilt.step(dt, 130.0, 16.0);
@@ -1811,6 +1852,8 @@ impl CatPhysics {
             || dragging
             || self.is_scruff_dragging
             || self.scruff_drag.value > 0.01
+            || (self.body_squash.value - self.body_squash.target).abs() > 0.01
+            || self.body_squash.velocity.abs() > 0.15
             || self.pet_head_intensity > 0.05
             || self.pet_body_intensity > 0.05
             || self.hunt_intensity.value > 0.05
@@ -1822,7 +1865,10 @@ impl CatPhysics {
             || self.scroll_glow > 0.02
             || !self.key_glows.is_empty()
             || !self.pills.is_empty()
-            || !self.particles.is_empty()
+            || self
+                .particles
+                .iter()
+                .any(|p| p.kind != ParticleKind::SleepZ)
             || !self.tablet_trail.is_empty()
             || self.gamepad.active
             || (now - input.last_key_activity_time < 1.5)
@@ -1835,8 +1881,11 @@ impl CatPhysics {
         if self.music_intensity > 0.01 || self.is_music_playing {
             return 1.0 / 30.0; // 30 Hz music rhythm
         }
-        if self.sleepiness > 0.5 {
-            return 0.10; // 10 Hz sleeping
+        if self.lie_intensity.value >= 0.995 && self.sleepiness >= 0.98 {
+            return 0.10; // 10 Hz once fully settled
+        }
+        if self.lie_intensity.value > 0.005 || self.sleepiness > 0.5 {
+            return 1.0 / 30.0; // settling into the curl or unfolding
         }
         0.05 // 20 Hz awake idle
     }

@@ -7,11 +7,11 @@ mod maru;
 mod peripherals;
 pub mod pose;
 
-pub use maru::SceneProfileUs;
+pub use maru::{SceneProfileUs, tail_hover_point};
 pub use pose::{CatPose, FloatingPill, Particle, ParticleKind, TabletStrokePoint};
 
 use cat_character::{CatCharacterSpec, DeskTheme};
-use cat_rig::{CANVAS_HEIGHT, CANVAS_WIDTH, HEAD_REST_Y, HEAD_SHIFT_PER_YAW, Vec2};
+use cat_rig::{CANVAS_HEIGHT, CANVAS_WIDTH, Vec2};
 use desk::KeyboardCache;
 use draw_helpers::{GlyphTextCache, ScratchMasks};
 use fontdue::{Font, FontSettings};
@@ -102,11 +102,7 @@ impl CatRenderer {
         let props = spec.proportions;
         let seat = pose.handedness.seat_anchor();
         let cx = seat.x + pose.body_shift_x;
-        let breath = pose.breathing_offset();
-        let head_center = Vec2::new(
-            cx + pose.body_tilt * 36.0 + pose.head_yaw * HEAD_SHIFT_PER_YAW,
-            HEAD_REST_Y + pose.head_offset_y + pose.head_pitch * 4.8 + breath * 1.1,
-        );
+        let head_center = pose.seated_head_center();
 
         let hdx = (point.x - head_center.x) / (46.0 * props.head_scale * props.cheek_fullness);
         let hdy = (point.y - head_center.y) / (40.0 * props.head_scale);
@@ -197,14 +193,16 @@ impl CatRenderer {
             base_ts,
         );
 
-        effects::draw_floating_pills(
-            pixmap,
-            self.font.as_ref(),
-            &mut self.text_cache,
-            pose,
-            theme,
-            base_ts,
-        );
+        if pose.scruff_drag <= 0.005 {
+            effects::draw_floating_pills(
+                pixmap,
+                self.font.as_ref(),
+                &mut self.text_cache,
+                pose,
+                theme,
+                base_ts,
+            );
+        }
         effects::draw_particles(
             pixmap,
             self.font.as_ref(),

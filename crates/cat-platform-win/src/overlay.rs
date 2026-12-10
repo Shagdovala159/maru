@@ -420,7 +420,7 @@ impl HostState {
         let (style, ex_style, title, win_w, win_h) = if green {
             let (s, ex) = self.green_screen_styles();
             let (ow, oh) = self.outer_size_for_client(client_w, client_h, true);
-            (s, ex, "Maru Desktop (OBS Green Screen)", ow, oh)
+            (s, ex, "Maru (OBS Green Screen)", ow, oh)
         } else {
             let mut ex = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
             if mode == ObsCaptureMode::Off {
@@ -431,7 +431,7 @@ impl HostState {
             {
                 ex |= WS_EX_TOPMOST;
             }
-            (WS_POPUP, ex, "Maru Desktop", client_w, client_h)
+            (WS_POPUP, ex, "Maru", client_w, client_h)
         };
         let title_w = wide_null(title);
         unsafe {
@@ -837,6 +837,9 @@ impl HostState {
                 self.cfg.save();
                 self.delegate.on_config_changed(&self.cfg);
                 self.force_redraw = true;
+            }
+            MenuCommand::ThemeSakuraPlumGradient => {
+                self.apply_theme_preset(DeskTheme::sakura_plum_gradient())
             }
             MenuCommand::ThemeCozyCreamLime => {
                 self.apply_theme_preset(DeskTheme::cozy_cream_lime())
@@ -1739,7 +1742,7 @@ unsafe extern "system" fn wnd_proc(
                 Some(LRESULT(0))
             }
             WM_WAKE_EXISTING => {
-                // Unlock path #4: re-launching maru-desktop.exe unlocks click-through, shows Maru & opens menu.
+                // Unlock path #4: re-launching maru.exe unlocks click-through, shows Maru & opens menu.
                 if host.cfg.full_click_through {
                     host.cfg.full_click_through = false;
                     host.cfg.save();

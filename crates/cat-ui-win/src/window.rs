@@ -21,12 +21,13 @@ use std::ffi::c_void;
 use std::sync::Arc;
 use std::time::Instant;
 use tiny_skia::Pixmap;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, GetDC, HBITMAP, HDC, HGDIOBJ, InvalidateRect,
-    PAINTSTRUCT, ReleaseDC, SRCCOPY, SelectObject,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, GetDC, GetMonitorInfoW, HBITMAP, HDC,
+    HGDIOBJ, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, PAINTSTRUCT,
+    ReleaseDC, SRCCOPY, ScreenToClient, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
@@ -36,13 +37,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetClientRect, HICON, ICON_BIG,
-    ICON_SMALL, IDC_ARROW, IsWindow, LoadCursorW, RegisterClassExW, SW_RESTORE, SW_SHOW,
-    SendMessageW, SetForegroundWindow, ShowWindow, WINDOW_EX_STYLE, WM_CHAR, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETFOCUS, WM_SETICON, WM_SIZE, WNDCLASSEXW, WS_CAPTION, WS_CLIPCHILDREN,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SIZEBOX, WS_SYSMENU,
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetClientRect, GetCursorPos,
+    HICON, ICON_BIG, ICON_SMALL, IDC_ARROW, IsWindow, LoadCursorW, RegisterClassExW, SW_RESTORE,
+    SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos,
+    ShowWindow, WINDOW_EX_STYLE, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SETICON,
+    WM_SIZE, WNDCLASSEXW, WS_CAPTION, WS_CLIPCHILDREN, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+    WS_OVERLAPPED, WS_SIZEBOX, WS_SYSMENU,
 };
 use windows::core::PCWSTR;
 
@@ -363,6 +365,20 @@ unsafe extern "system" fn studio_wnd_proc(
                 bridge.pending.dpi = new_dpi;
                 bridge.pending.dpi_changed = true;
                 bridge.pending.needs_paint = true;
+                if l_param.0 != 0 {
+                    let suggested = unsafe { *(l_param.0 as *const RECT) };
+                    unsafe {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            HWND::default(),
+                            suggested.left,
+                            suggested.top,
+                            suggested.right - suggested.left,
+                            suggested.bottom - suggested.top,
+                            SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                }
                 Some(LRESULT(0))
             }
             WM_MOUSEMOVE => {
@@ -428,10 +444,25 @@ unsafe extern "system" fn studio_wnd_proc(
                 Some(LRESULT(0))
             }
             WM_MOUSEWHEEL => {
+                // WM_MOUSEWHEEL delivers screen coordinates in lParam — sync pointer position first
+                // so egui ScrollArea always receives wheel events immediately under the cursor!
+                let mut pt = POINT {
+                    x: (l_param.0 as i32 & 0xFFFF) as i16 as i32,
+                    y: ((l_param.0 as i32 >> 16) & 0xFFFF) as i16 as i32,
+                };
+                unsafe {
+                    if ScreenToClient(hwnd, &mut pt).as_bool() {
+                        let ppp = (dpi.max(96) as f32) / 96.0;
+                        bridge.pending.events.push(Event::PointerMoved(Pos2::new(
+                            pt.x as f32 / ppp,
+                            pt.y as f32 / ppp,
+                        )));
+                    }
+                }
                 let delta = ((w_param.0 >> 16) as u16) as i16 as f32 / 120.0;
                 bridge.pending.events.push(Event::MouseWheel {
-                    unit: MouseWheelUnit::Line,
-                    delta: vec2(0.0, delta * 3.0),
+                    unit: MouseWheelUnit::Point,
+                    delta: vec2(0.0, delta * 48.0),
                     modifiers: current_modifiers(),
                 });
                 bridge.pending.needs_paint = true;
@@ -548,16 +579,32 @@ impl SettingsWindow {
             let _ = RegisterClassExW(&wc);
         }
 
-        let style =
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_SIZEBOX | WS_CLIPCHILDREN;
-        let mut wr = RECT {
+        let style = WS_OVERLAPPED
+            | WS_CAPTION
+            | WS_SYSMENU
+            | WS_MINIMIZEBOX
+            | WS_MAXIMIZEBOX
+            | WS_SIZEBOX
+            | WS_CLIPCHILDREN;
+
+        // Place initial hidden window on the cursor's monitor so GetDpiForWindow returns the exact DPI!
+        let mut cur_pt = POINT::default();
+        let mut work = RECT {
             left: 0,
             top: 0,
-            right: DEFAULT_LOGICAL_W as i32,
-            bottom: DEFAULT_LOGICAL_H as i32,
+            right: 1920,
+            bottom: 1080,
         };
         unsafe {
-            let _ = AdjustWindowRectExForDpi(&mut wr, style, false, WINDOW_EX_STYLE(0), 96);
+            let _ = GetCursorPos(&mut cur_pt);
+            let mon = MonitorFromPoint(cur_pt, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                work = mi.rcWork;
+            }
         }
 
         let mut bridge = Box::new(WindowBridge {
@@ -580,10 +627,10 @@ impl SettingsWindow {
                 PCWSTR(class_w.as_ptr()),
                 PCWSTR(title_w.as_ptr()),
                 style,
-                160,
-                120,
-                wr.right - wr.left,
-                wr.bottom - wr.top,
+                work.left + 80,
+                work.top + 60,
+                DEFAULT_LOGICAL_W as i32,
+                DEFAULT_LOGICAL_H as i32,
                 HWND::default(),
                 None,
                 h_inst,
@@ -619,8 +666,35 @@ impl SettingsWindow {
                 (&raw const dark).cast::<c_void>(),
                 std::mem::size_of::<i32>() as u32,
             );
+
+            // Resize to exact DPI-scaled 860x670 logical points (clamped to 92% of monitor work area)
+            // and center on the active monitor before showing!
             let dpi = GetDpiForWindow(hwnd).max(96);
             bridge.pending.dpi = dpi;
+            let scale = dpi as f32 / 96.0;
+            let mut wr = RECT {
+                left: 0,
+                top: 0,
+                right: (DEFAULT_LOGICAL_W * scale).round() as i32,
+                bottom: (DEFAULT_LOGICAL_H * scale).round() as i32,
+            };
+            let _ = AdjustWindowRectExForDpi(&mut wr, style, false, WINDOW_EX_STYLE(0), dpi);
+            let max_w = ((work.right - work.left) as f32 * 0.92).round() as i32;
+            let max_h = ((work.bottom - work.top) as f32 * 0.92).round() as i32;
+            let win_w = (wr.right - wr.left).min(max_w.max(480));
+            let win_h = (wr.bottom - wr.top).min(max_h.max(380));
+            let win_x = work.left + ((work.right - work.left) - win_w).max(0) / 2;
+            let win_y = work.top + ((work.bottom - work.top) - win_h).max(0) / 2;
+            let _ = SetWindowPos(
+                hwnd,
+                HWND::default(),
+                win_x,
+                win_y,
+                win_w,
+                win_h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+
             let mut cr = RECT::default();
             if GetClientRect(hwnd, &mut cr).is_ok() {
                 bridge.pending.client_w = (cr.right - cr.left).max(1);

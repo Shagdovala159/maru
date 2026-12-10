@@ -58,6 +58,7 @@ pub enum MenuCommand {
     ThemeMidnightNavy = 1022,
     ThemeMidnightHacker = 1023,
     ThemeRetroCream = 1024,
+    ThemeSakuraPlumGradient = 1025,
     Scale65 = 1030,
     Scale85 = 1031,
     Scale100 = 1032,
@@ -121,6 +122,7 @@ impl MenuCommand {
             1022 => Some(Self::ThemeMidnightNavy),
             1023 => Some(Self::ThemeMidnightHacker),
             1024 => Some(Self::ThemeRetroCream),
+            1025 => Some(Self::ThemeSakuraPlumGradient),
             1030 => Some(Self::Scale65),
             1031 => Some(Self::Scale85),
             1032 => Some(Self::Scale100),
@@ -425,7 +427,7 @@ impl TrayHost {
             hIcon: self.icon,
             ..Default::default()
         };
-        copy_wide_trunc(&mut self.nid.szTip, "Maru Desktop Cat");
+        copy_wide_trunc(&mut self.nid.szTip, "Maru");
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &self.nid);
             self.registered = Shell_NotifyIconW(NIM_ADD, &self.nid).as_bool();
@@ -826,6 +828,12 @@ pub fn show_context_menu(
         // Desk Theme submenu
         if let Ok(theme_menu) = CreatePopupMenu() {
             let cur = cfg.theme.name.as_str();
+            append_item(
+                theme_menu,
+                MenuCommand::ThemeSakuraPlumGradient,
+                &DeskTheme::sakura_plum_gradient().name,
+                cur == DeskTheme::sakura_plum_gradient().name,
+            );
             append_item(
                 theme_menu,
                 MenuCommand::ThemeCozyCreamLime,

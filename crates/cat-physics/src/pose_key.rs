@@ -63,7 +63,7 @@ pub struct RenderedPoseKey {
 
     pub body_shift_x_10: i32,
     pub body_tilt_50: i32,
-    pub body_squash_50: i32,
+    pub body_squash_128: i32,
     pub breath_50: i32,
 
     pub hunt_50: i32,
@@ -220,7 +220,7 @@ impl RenderedPoseKey {
 
             body_shift_x_10: q(pose.body_shift_x, 10.0),
             body_tilt_50: q(pose.body_tilt, 50.0),
-            body_squash_50: q(pose.body_squash, 50.0),
+            body_squash_128: q(pose.body_squash, 128.0),
             breath_50: q(pose.breathing_offset(), 20.0),
 
             hunt_50: q(pose.hunt_intensity, 50.0),

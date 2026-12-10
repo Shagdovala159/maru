@@ -184,6 +184,8 @@ name = "cat-preview"
 version = "0.1.0"
 dependencies = [
  "cat-character",
+ "cat-input-state",
+ "cat-physics",
  "cat-renderer",
  "cat-rig",
  "png",

@@ -7,7 +7,7 @@ use crate::desk::{KeyboardCache, draw_keyboard, draw_mouse};
 use crate::draw_helpers::{
     CubicSeg, GlyphTextCache, ScratchMasks, append_ellipse, append_mapped_cubic,
     blit_premultiplied_at, ellipse_path, mapped_cubic_path, polygon_path, polyline_path,
-    round_stroke, rounded_rect_path, solid_paint, to_color,
+    round_stroke, solid_paint, to_color,
 };
 use crate::peripherals::{
     draw_gamepad_badges, draw_gamepad_controller, draw_gamepad_tail, draw_held_stylus,
@@ -16,9 +16,8 @@ use crate::peripherals::{
 use crate::pose::CatPose;
 use cat_character::{CatCharacterSpec, DeskTheme, Rgba8};
 use cat_rig::{
-    DeskHandedness, HEAD_REST_Y, HEAD_SHIFT_PER_YAW, PITCH_PER_UNIT, Vec2, YAW_PER_UNIT,
-    body_point, eval_cubic, eval_cubic_tangent, jaw_side_polygon, lerpf, project_head_3d, smooth01,
-    smoothstep, tabby_face_depth,
+    DeskHandedness, PITCH_PER_UNIT, Vec2, YAW_PER_UNIT, body_point, eval_cubic, eval_cubic_tangent,
+    jaw_side_polygon, lerpf, project_head_3d, smooth01, smoothstep, tabby_face_depth,
 };
 use fontdue::Font;
 use tiny_skia::{
@@ -110,25 +109,29 @@ fn compute_tail_curve(
         );
     let c2_idle = root_idle
         + Vec2::new(
-            dir * 52.0 * tl + flick.x * 0.65 - dir * curl * 0.45,
-            -14.0 + wag1 + hunt_drop * 0.7 + flick.y * 0.60 - curl * 0.55,
+            dir * 53.0 * tl + flick.x * 0.65 - dir * curl * 0.45,
+            -13.0 + wag1 + hunt_drop * 0.7 + flick.y * 0.60 - curl * 0.55,
         );
     let tip_idle = root_idle
         + Vec2::new(
-            dir * 76.0 * tl + flick.x,
-            -26.0 + wag2 + hunt_drop + flick.y,
+            dir * 68.0 * tl + flick.x,
+            -19.0 + wag2 + hunt_drop + flick.y,
         );
 
     // Sleep curl wrapping snugly around front of loaf
-    let root_sleep = Vec2::new(seat.x + dir * 40.0 * bw, seat.y - 2.0);
-    let c1_sleep = seat + Vec2::new(dir * 54.0 * bw, 13.0);
-    let c2_sleep = seat + Vec2::new(dir * 14.0 * bw, 18.0);
-    let tip_sleep = seat + Vec2::new(-dir * 26.0 * bw, 9.0 + (p * 0.6).sin() * 2.0);
+    let root_sleep = Vec2::new(seat.x + dir * 47.0 * bw, seat.y - 35.0);
+    let c1_sleep = seat + Vec2::new(dir * 83.0 * bw, -4.0);
+    let c2_sleep = seat + Vec2::new(dir * 45.0 * bw, 16.0);
+    let tip_sleep = seat + Vec2::new(-dir * 13.0 * bw, 4.5 + (p * 0.6).sin() * 0.8);
 
     let mut root = root_idle.lerp(root_sleep, lie_s);
     let mut c1 = c1_idle.lerp(c1_sleep, lie_s);
     let mut c2 = c2_idle.lerp(c2_sleep, lie_s);
     let mut tip = tip_idle.lerp(tip_sleep, lie_s);
+    let sweep = lie_s * (1.0 - lie_s);
+    c1.y -= 100.0 * sweep;
+    tip.x += dir * 60.0 * sweep;
+    tip.y += 86.0 * sweep;
 
     // 4th-key tail typing override
     if reach > 0.01 {
@@ -151,20 +154,36 @@ fn compute_tail_curve(
     }
 }
 
+/// Finds the nearest sample on the visible seated tail for the hover animation.
+pub fn tail_hover_point(point: Vec2, pose: &CatPose, spec: &CatCharacterSpec) -> Option<Vec2> {
+    if pose.scruff_drag > 0.005 || pose.gamepad.active || pose.dizzy_intensity > 0.01 {
+        return None;
+    }
+    let lie = smooth01(pose.lie_intensity);
+    let seat = pose.seated_anchor();
+    let tail = compute_tail_curve(seat, spec, pose, lie);
+    [0.35, 0.55, 0.70, 0.85, 1.0]
+        .into_iter()
+        .map(|t| eval_cubic(tail.root, tail.c1, tail.c2, tail.tip, t))
+        .map(|sample| (sample.distance(point), sample))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, sample)| sample)
+}
+
 /// Builds a closed capsule polygon along the tail cubic Bezier so we can clip Maru's dark rings
 /// and solid jet-black tail tip seamlessly inside the tail silhouette!
-fn tail_outline_path(tail: &TailBezier, extra_half_w: f32) -> Option<Path> {
+fn tail_outline_path(tail: &TailBezier, from_t: f32) -> Option<Path> {
     const STEPS: usize = 24;
     let mut left_pts = Vec::with_capacity(STEPS + 1);
     let mut right_pts = Vec::with_capacity(STEPS + 1);
     for i in 0..=STEPS {
-        let t = (i as f32) / (STEPS as f32);
+        let t = lerpf(from_t, 1.0, i as f32 / STEPS as f32);
         let p = eval_cubic(tail.root, tail.c1, tail.c2, tail.tip, t);
         let tan = eval_cubic_tangent(tail.root, tail.c1, tail.c2, tail.tip, t).normalized();
         let n = Vec2::new(-tan.y, tan.x);
         // Slightly plush & softly tapered toward the rounded black tip
         let taper = 1.0 - 0.14 * t;
-        let hw = tail.width * 0.5 * taper + extra_half_w;
+        let hw = tail.width * 0.5 * taper;
         left_pts.push(p + n * hw);
         right_pts.push(p - n * hw);
     }
@@ -176,22 +195,18 @@ fn tail_outline_path(tail: &TailBezier, extra_half_w: f32) -> Option<Path> {
     }
     // Rounded tail tip cap
     let tip_tan = eval_cubic_tangent(tail.root, tail.c1, tail.c2, tail.tip, 1.0).normalized();
-    let tip_hw = tail.width * 0.5 * 0.86 + extra_half_w;
+    let tip_hw = tail.width * 0.5 * 0.86;
     let tip_l = *left_pts.last().unwrap();
     let tip_r = *right_pts.last().unwrap();
-    let tip_apex = tail.tip + tip_tan * (tip_hw * 1.15);
-    let qc1 = tip_l + tip_tan * (tip_hw * 0.9);
-    let qm = tip_apex.lerp(tip_l, 0.15);
-    let qc2 = tip_apex + tip_tan * 0.5;
-    let qe2 = tip_r + tip_tan * (tip_hw * 0.9);
-    pb.quad_to(qc1.x, qc1.y, qm.x, qm.y);
-    pb.quad_to(qc2.x, qc2.y, qe2.x, qe2.y);
-    pb.line_to(tip_r.x, tip_r.y);
+    let cap = tip_tan * (tip_hw * 4.0 / 3.0);
+    let c1 = tip_l + cap;
+    let c2 = tip_r + cap;
+    pb.cubic_to(c1.x, c1.y, c2.x, c2.y, tip_r.x, tip_r.y);
 
     for p in right_pts.iter().rev().skip(1) {
         pb.line_to(p.x, p.y);
     }
-    pb.close();
+    // Fill closes the strip. Leave the root edge unstroked where it emerges from the coat.
     pb.finish()
 }
 
@@ -202,8 +217,9 @@ fn draw_tail(
     spec: &CatCharacterSpec,
     transform: Transform,
     outline_only: bool,
+    from_t: f32,
 ) {
-    let Some(tail_path) = tail_outline_path(tail, 0.0) else {
+    let Some(tail_path) = tail_outline_path(tail, from_t) else {
         return;
     };
     if outline_only {
@@ -288,7 +304,6 @@ fn draw_tail(
 
 fn draw_ears(
     pixmap: &mut Pixmap,
-    masks: &mut ScratchMasks,
     head: &HeadCtx,
     spec: &CatCharacterSpec,
     pose: &CatPose,
@@ -301,57 +316,37 @@ fn draw_ears(
         .pre_rotate(head.tilt.to_degrees())
         .pre_scale(head.scale, head.scale);
 
+    let outer = [
+        CubicSeg::new(-13.0, -10.0, -5.0, -25.0, 3.0, -30.0),
+        CubicSeg::new(6.0, -32.5, 9.0, -32.0, 10.0, -28.0),
+        CubicSeg::new(15.0, -16.0, 19.0, -4.0, 14.0, 10.0),
+    ];
+    let inner = [
+        CubicSeg::new(-8.0, -9.0, -1.0, -21.0, 5.0, -25.0),
+        CubicSeg::new(8.0, -26.5, 12.0, -9.0, 12.0, 4.0),
+        CubicSeg::new(5.0, 2.0, -4.0, 0.0, -12.0, 2.0),
+    ];
+
     for sign in [-1.0_f32, 1.0_f32] {
-        let is_left = sign < 0.0;
-        let twitch = pose.ear_twitch * 0.045;
-        let fold_ang =
-            sign * (0.06 + pose.ear_fold * 0.34) + if is_left { twitch } else { -twitch };
-        let ear_len = 32.0;
-        let tip_dx = fold_ang.sin() * ear_len;
-        let tip_dy = -fold_ang.cos() * ear_len;
-
-        let ear_shift_x = (9.0 + 35.0) * 0.5 * (props.ear_spacing - 1.0);
-        let mut inner_base = project_head_3d(
-            sign * (9.0 + ear_shift_x),
-            -16.0,
-            0.0,
-            head.yaw_rad,
-            head.pitch_rad,
-        );
-        let mut outer_base = project_head_3d(
-            sign * (35.0 + ear_shift_x),
-            -5.0,
-            -2.0,
-            head.yaw_rad,
-            head.pitch_rad,
-        );
-        let mut tip_3d = project_head_3d(
-            sign * (24.5 + ear_shift_x) + tip_dx,
-            -20.0 + tip_dy,
-            -3.0,
-            head.yaw_rad,
-            head.pitch_rad,
-        );
-
-        let mid = inner_base.lerp(outer_base, 0.5);
-        inner_base = mid + (inner_base - mid) * (props.ear_size * props.ear_base_width);
-        outer_base = mid + (outer_base - mid) * (props.ear_size * props.ear_base_width);
-        tip_3d = mid + (tip_3d - mid) * props.ear_size;
-
-        let spread = 3.8 / props.ear_pointiness;
-        let tip_l = Vec2::new(tip_3d.x - sign * spread, tip_3d.y + 2.8);
-        let tip_r = Vec2::new(tip_3d.x + sign * spread, tip_3d.y + 3.2);
-        let apex = Vec2::new(tip_3d.x, tip_3d.y - 2.2 * props.ear_pointiness);
-
-        let mut pb = PathBuilder::new();
-        let e1 = inner_base.lerp(tip_l, 0.55) + Vec2::new(-sign * 1.4, -2.2);
-        let e2 = outer_base.lerp(tip_r, 0.55) + Vec2::new(sign * 2.2, -1.6);
-        pb.move_to(inner_base.x, inner_base.y);
-        pb.quad_to(e1.x, e1.y, tip_l.x, tip_l.y);
-        pb.quad_to(apex.x, apex.y, tip_r.x, tip_r.y);
-        pb.quad_to(e2.x, e2.y, outer_base.x, outer_base.y);
-        pb.close();
-        let Some(ear_path) = pb.finish() else {
+        let splay = 0.05 + pose.ear_fold * 0.63 + (1.0 - pose.body_squash) * 0.42;
+        let twitch = pose.ear_twitch * 0.16;
+        let angle = sign * splay + twitch;
+        let hinge = 30.5 * props.ear_spacing;
+        let map_ear = |x: f32, y: f32| {
+            let point = Vec2::new(
+                sign * x * props.ear_size * props.ear_base_width,
+                y * props.ear_size * props.ear_pointiness * (1.0 - 0.18 * pose.scruff_drag),
+            )
+            .rotate(angle);
+            project_head_3d(
+                sign * hinge + point.x,
+                -19.0 + point.y,
+                -2.0,
+                head.yaw_rad,
+                head.pitch_rad,
+            )
+        };
+        let Some(ear_path) = mapped_cubic_path((-17.0, 5.0), &outer, map_ear) else {
             continue;
         };
 
@@ -366,7 +361,7 @@ fn draw_ears(
             continue;
         }
 
-        // 1. Outer ear fill
+        // The crown overlaps both ear bases.
         pixmap.fill_path(
             &ear_path,
             &solid_paint(spec.palette.ear_outer),
@@ -375,64 +370,296 @@ fn draw_ears(
             None,
         );
 
-        // 2. Clipped dusty-pink inner ear + dark outer rim + dark charcoal ear tip shadow
-        if let Some(mask) = masks.fill_primary(&ear_path, ear_ts) {
-            let in_inner = inner_base.lerp(mid, 0.25).lerp(tip_3d, 0.14);
-            let in_outer = outer_base.lerp(mid, 0.22).lerp(tip_3d, 0.16);
-            let in_tip = mid.lerp(tip_3d, 0.78);
-
-            let mut ipb = PathBuilder::new();
-            let ic1 = in_inner.lerp(in_tip, 0.55);
-            let ic2 = in_outer.lerp(in_tip, 0.55);
-            ipb.move_to(in_inner.x, in_inner.y);
-            ipb.quad_to(ic1.x, ic1.y, in_tip.x, in_tip.y);
-            ipb.quad_to(ic2.x, ic2.y, in_outer.x, in_outer.y);
-            ipb.close();
-            if let Some(inner_path) = ipb.finish() {
-                pixmap.fill_path(
-                    &inner_path,
-                    &solid_paint(spec.palette.ear_inner),
-                    FillRule::Winding,
-                    ear_ts,
-                    Some(mask),
-                );
-            }
-
-            // Darker charcoal ear tip shading
-            if let Some(tip_cap) = ellipse_path(tip_3d.x, tip_3d.y + 1.5, 9.0, 7.5) {
-                pixmap.fill_path(
-                    &tip_cap,
-                    &solid_paint(spec.palette.ear_lynx_tip.with_alpha(150)),
-                    FillRule::Winding,
-                    ear_ts,
-                    Some(mask),
-                );
-            }
-        }
-
-        // 3. Soft dark lynx-tip ear tuft (subtle & natural like IMG_0798.jpg & IMG_3531.jpg!)
-        let tuft_dir = (tip_3d - mid).normalized();
-        let tuft_perp = Vec2::new(-tuft_dir.y, tuft_dir.x);
-        let t_base1 = apex - tuft_dir * 1.0 - tuft_perp * 1.1;
-        let t_base2 = apex - tuft_dir * 1.0 + tuft_perp * 1.1;
-        let t_tip = apex + tuft_dir * 2.5 + Vec2::new(sign * 0.5, -0.3);
-        if let Some(tuft) = polygon_path(&[t_base1, t_tip, t_base2]) {
-            pixmap.fill_path(
-                &tuft,
-                &solid_paint(spec.palette.ear_lynx_tip),
-                FillRule::Winding,
-                ear_ts,
-                None,
+        if let Some(inner_path) = mapped_cubic_path((-12.0, 2.0), &inner, map_ear) {
+            let top = map_ear(5.0, -24.0);
+            let base = map_ear(5.0, -4.0);
+            let paint = LinearGradient::new(
+                Point::from_xy(top.x, top.y),
+                Point::from_xy(base.x, base.y),
+                vec![
+                    GradientStop::new(0.0, to_color(spec.palette.ear_inner)),
+                    GradientStop::new(
+                        1.0,
+                        to_color(
+                            spec.palette
+                                .ear_inner
+                                .blend(spec.palette.ear_lynx_tip, 0.45),
+                        ),
+                    ),
+                ],
+                SpreadMode::Pad,
+                Transform::identity(),
+            )
+            .map_or_else(
+                || solid_paint(spec.palette.ear_inner),
+                |shader| Paint {
+                    shader,
+                    anti_alias: true,
+                    ..Paint::default()
+                },
             );
+            pixmap.fill_path(&inner_path, &paint, FillRule::Winding, ear_ts, None);
         }
 
-        // 4. Ear outline
         pixmap.stroke_path(
             &ear_path,
             &solid_paint(spec.palette.outline),
-            &round_stroke(1.35),
+            &round_stroke(1.65),
             ear_ts,
             None,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_curled_body(
+    pixmap: &mut Pixmap,
+    masks: &mut ScratchMasks,
+    body: &BodyCtx,
+    spec: &CatCharacterSpec,
+    pose: &CatPose,
+    breath: f32,
+    ts: Transform,
+    sticker: bool,
+) {
+    let curl = smooth01(body.lie);
+    if curl < 0.001 {
+        return;
+    }
+    let side = match pose.handedness {
+        DeskHandedness::RightHanded => 1.0,
+        DeskHandedness::LeftHanded => -1.0,
+    };
+    // Expand from inside the seated torso. Breathing lifts the back, with
+    // the underside anchored where the cat rests against the desk.
+    let map = |x: f32, y: f32| {
+        let rise = breath * (y / 65.0).clamp(-1.0, 0.0);
+        body.seat
+            + Vec2::new(
+                side * x * lerpf(0.45, 1.0, curl),
+                lerpf(7.0 + y * 0.48, y + rise, curl),
+            )
+            .rotate(body.tilt)
+    };
+    draw_rounded_back(pixmap, masks, spec, ts, sticker, map);
+}
+
+fn draw_rounded_back(
+    pixmap: &mut Pixmap,
+    masks: &mut ScratchMasks,
+    spec: &CatCharacterSpec,
+    ts: Transform,
+    sticker: bool,
+    map: impl Fn(f32, f32) -> Vec2 + Copy,
+) {
+    let back = [
+        CubicSeg::new(-46.0, -17.0, -29.0, -62.0, 9.0, -66.0),
+        CubicSeg::new(43.0, -73.0, 74.0, -50.0, 75.0, -24.0),
+        CubicSeg::new(76.0, -3.0, 55.0, 5.5, 27.0, 6.0),
+        CubicSeg::new(-5.0, 7.0, -32.0, 6.0, -38.0, -5.0),
+    ];
+    let Some(path) = mapped_cubic_path((-38.0, -5.0), &back, map) else {
+        return;
+    };
+    if sticker {
+        pixmap.stroke_path(
+            &path,
+            &solid_paint(Rgba8::rgb(255, 255, 255)),
+            &round_stroke(3.6),
+            ts,
+            None,
+        );
+        return;
+    }
+    let coat = spec.palette.coat_gradient;
+    let top = map(8.0, -66.0);
+    let base = map(22.0, 5.0);
+    if let Some(shader) = LinearGradient::new(
+        Point::from_xy(top.x, top.y),
+        Point::from_xy(base.x, base.y),
+        vec![
+            GradientStop::new(0.0, to_color(coat[2])),
+            GradientStop::new(1.0, to_color(coat[1])),
+        ],
+        SpreadMode::Pad,
+        Transform::identity(),
+    ) {
+        pixmap.fill_path(
+            &path,
+            &Paint {
+                shader,
+                anti_alias: true,
+                ..Paint::default()
+            },
+            FillRule::Winding,
+            ts,
+            None,
+        );
+    }
+    if let Some(mask) = masks.fill_primary(&path, ts) {
+        let mut stripes = PathBuilder::new();
+        let stripe = [
+            CubicSeg::new(0.0, 9.0, 5.0, 18.0, 13.5, 24.0),
+            CubicSeg::new(10.0, 15.0, 8.0, 7.0, 10.0, -2.0),
+        ];
+        for (x, y, height) in [
+            (6.0, -70.0, 0.8),
+            (24.0, -69.0, 1.1),
+            (42.0, -63.0, 1.0),
+            (58.0, -55.0, 0.85),
+        ] {
+            append_mapped_cubic(&mut stripes, (0.0, -2.0), &stripe, |dx, dy| {
+                map(x + dx, y + dy * height)
+            });
+        }
+        if let Some(mark) = stripes.finish() {
+            pixmap.fill_path(
+                &mark,
+                &solid_paint(spec.palette.stripe_dark),
+                FillRule::Winding,
+                ts,
+                Some(mask),
+            );
+        }
+    }
+    pixmap.stroke_path(
+        &path,
+        &solid_paint(spec.palette.outline),
+        &round_stroke(1.4),
+        ts,
+        None,
+    );
+}
+
+fn fill_tabby_coat(
+    pixmap: &mut Pixmap,
+    path: &Path,
+    spec: &CatCharacterSpec,
+    transform: Transform,
+) {
+    let bounds = path.bounds();
+    // 2. 5-stop horizontal taupe grey-brown fur gradient for lush 3D cylindrical volume
+    let cg = spec.palette.coat_gradient;
+    let grad_stops = vec![
+        GradientStop::new(0.00, to_color(cg[0])),
+        GradientStop::new(0.20, to_color(cg[1])),
+        GradientStop::new(0.48, to_color(cg[2])),
+        GradientStop::new(0.74, to_color(cg[3])),
+        GradientStop::new(1.00, to_color(cg[4])),
+    ];
+    if let Some(shader) = LinearGradient::new(
+        Point::from_xy(bounds.left() - 2.0, bounds.top()),
+        Point::from_xy(bounds.right() + 2.0, bounds.top()),
+        grad_stops,
+        SpreadMode::Pad,
+        Transform::identity(),
+    ) {
+        let paint = Paint {
+            shader,
+            anti_alias: true,
+            ..Paint::default()
+        };
+        pixmap.fill_path(path, &paint, FillRule::Winding, transform, None);
+    }
+}
+
+fn draw_face_markings(
+    pixmap: &mut Pixmap,
+    head: &HeadCtx,
+    spec: &CatCharacterSpec,
+    transform: Transform,
+    sil_mask: Option<&tiny_skia::Mask>,
+) {
+    let dark_paint = solid_paint(spec.palette.stripe_dark);
+    let hi_paint = solid_paint(spec.palette.fur_highlight);
+    // Keep the forehead M and cheek stripes attached to the turn of the head.
+    let forehead = [
+        CubicSeg::new(-13.0, -28.0, -10.0, -24.0, -9.0, -17.0),
+        CubicSeg::new(-6.0, -20.0, -4.0, -25.0, 0.0, -25.0),
+        CubicSeg::new(4.0, -25.0, 6.0, -20.0, 9.0, -17.0),
+        CubicSeg::new(10.0, -24.0, 13.0, -28.0, 18.0, -32.0),
+        CubicSeg::new(14.0, -35.0, 11.0, -29.0, 8.0, -24.0),
+        CubicSeg::new(5.0, -29.0, 3.0, -32.0, 0.0, -33.0),
+        CubicSeg::new(-3.0, -32.0, -5.0, -29.0, -8.0, -24.0),
+        CubicSeg::new(-11.0, -29.0, -14.0, -35.0, -18.0, -32.0),
+    ];
+    let temple = [
+        CubicSeg::new(25.0, -26.0, 23.0, -25.0, 19.0, -21.0),
+        CubicSeg::new(24.0, -22.0, 28.0, -25.0, 34.0, -26.0),
+        CubicSeg::new(33.0, -29.0, 30.0, -29.0, 28.0, -29.0),
+    ];
+    let upper_cheek = [
+        CubicSeg::new(43.0, -5.0, 38.0, -1.0, 32.0, 2.0),
+        CubicSeg::new(39.0, 2.0, 45.0, -1.0, 52.0, -4.0),
+        CubicSeg::new(52.0, -6.0, 52.0, -8.0, 51.0, -9.0),
+    ];
+    let lower_cheek = [
+        CubicSeg::new(42.0, 8.0, 36.0, 12.5, 28.0, 13.5),
+        CubicSeg::new(34.0, 16.0, 41.0, 13.0, 46.0, 12.0),
+        CubicSeg::new(48.0, 11.0, 50.0, 9.0, 51.0, 7.0),
+    ];
+    let cheek_fur = [
+        CubicSeg::new(41.0, 15.0, 35.0, 18.5, 30.0, 18.5),
+        CubicSeg::new(34.0, 20.5, 42.0, 18.5, 46.0, 17.0),
+        CubicSeg::new(47.0, 16.0, 48.0, 14.0, 48.0, 13.0),
+    ];
+    let mut stripes = PathBuilder::new();
+    let mut highlights = PathBuilder::new();
+    append_mapped_cubic(&mut stripes, (-18.0, -32.0), &forehead, |x, y| {
+        head.face(x, y)
+    });
+    for sign in [-1.0, 1.0] {
+        let face = |x, y| head.face(sign * x, y);
+        append_mapped_cubic(&mut stripes, (28.0, -29.0), &temple, face);
+        append_mapped_cubic(&mut stripes, (51.0, -9.0), &upper_cheek, face);
+        append_mapped_cubic(&mut stripes, (51.0, 7.0), &lower_cheek, face);
+        append_mapped_cubic(&mut highlights, (48.0, 13.0), &cheek_fur, face);
+    }
+    if let Some(path) = stripes.finish() {
+        pixmap.fill_path(&path, &dark_paint, FillRule::Winding, transform, sil_mask);
+    }
+    if let Some(path) = highlights.finish() {
+        pixmap.fill_path(&path, &hi_paint, FillRule::Winding, transform, sil_mask);
+    }
+
+    // The two whisker pads and the chin form one cream marking.
+    let muzzle = [
+        CubicSeg::new(8.0, 6.0, 18.0, 6.0, 21.0, 11.0),
+        CubicSeg::new(24.0, 16.0, 18.0, 20.5, 10.0, 20.0),
+        CubicSeg::new(6.0, 25.0, -6.0, 25.0, -10.0, 20.0),
+        CubicSeg::new(-18.0, 20.5, -24.0, 16.0, -21.0, 11.0),
+        CubicSeg::new(-18.0, 6.0, -8.0, 6.0, 0.0, 10.0),
+    ];
+    if let Some(path) = mapped_cubic_path((0.0, 10.0), &muzzle, |x, y| head.face(x * 0.82, y)) {
+        pixmap.fill_path(
+            &path,
+            &solid_paint(spec.palette.muzzle_cream.with_alpha(218)),
+            FillRule::Winding,
+            transform,
+            sil_mask,
+        );
+    }
+
+    let mut dots = PathBuilder::new();
+    for sign in [-1.0, 1.0] {
+        for (x, y) in [(11.0, 13.0), (15.5, 12.0), (13.8, 16.0)] {
+            let dot = head.face(sign * x * 0.82, y);
+            append_ellipse(
+                &mut dots,
+                dot.x,
+                dot.y,
+                0.72 * head.scale,
+                0.62 * head.scale,
+            );
+        }
+    }
+    if let Some(path) = dots.finish() {
+        pixmap.fill_path(
+            &path,
+            &solid_paint(spec.palette.whisker_dots),
+            FillRule::Winding,
+            transform,
+            sil_mask,
         );
     }
 }
@@ -445,20 +672,19 @@ fn build_unified_silhouette(
     breath: f32,
 ) -> Option<Path> {
     let props = spec.proportions;
+    let lie = smooth01(body.lie);
     let cheek_shift = pose.head_yaw * 3.0;
     let crown_drop = pose.head_pitch * 2.0;
 
-    let cheek_half_w = 42.5 * props.cheek_fullness;
-    let crown_ctrl_w = 26.0;
-    let crown_base_y = -30.0;
-    let cheek_y = 5.0;
-    let cheek_ctrl_top_y = -14.0;
-    let neck_pinch_x = 2.5;
-    let neck_ctrl_y = 24.0;
-    let hip_half_w = 49.0;
+    let cheek_half_w = 44.0 * props.cheek_fullness;
+    let crown_ctrl_w = 27.0;
+    let crown_base_y = -29.0;
+    let cheek_y = 8.0;
+    let cheek_ctrl_top_y = -12.0;
+    let hip_half_w = 49.0 + 10.0 * lie;
     let waist_ctrl_w = 51.5;
     let waist_ctrl_y = -48.0;
-    let bot_outer_w = 47.0;
+    let bot_outer_w = lerpf(47.0, hip_half_w, lie);
     let bot_inner_w = 36.0;
     let bot_half_w = 24.0;
 
@@ -467,17 +693,20 @@ fn build_unified_silhouette(
 
     let crown = head.local(cheek_shift * 0.2, crown_base_y + crown_drop);
     let r_cheek = head.local(right_cheek_x, cheek_y);
-    let r_hip = body.pt(hip_half_w, -14.0);
-    let r_bot = body.pt(bot_half_w, 12.0);
-    let l_bot = body.pt(-bot_half_w, 12.0);
-    let l_hip = body.pt(-hip_half_w, -14.0);
+    // The chest tucks beneath the face until only the rounded jaw is visible.
+    let chin = |x, y, chin_x, chin_y| body.pt(x, y).lerp(head.local(chin_x, chin_y), lie);
+    let jaw_y = lerpf(27.0, 23.0, lie);
+    let jaw_width = lerpf(1.025, 0.70, lie);
+    let r_jaw = head.local(right_cheek_x * jaw_width, jaw_y);
+    let r_hip = chin(hip_half_w, -14.0, 22.0, 28.0);
+    let r_bot = chin(bot_half_w, 12.0, 6.0, 31.0);
+    let l_bot = chin(-bot_half_w, 12.0, -6.0, 31.0);
+    let l_hip = chin(-hip_half_w, -14.0, -22.0, 28.0);
+    let l_jaw = head.local(left_cheek_x * jaw_width, jaw_y);
     let l_cheek = head.local(left_cheek_x, cheek_y);
 
-    let nw = props.neck_width;
-    let neck_center = cheek_shift * 0.4;
-    let r_neck_x = neck_center + (right_cheek_x - neck_pinch_x - neck_center) * nw;
-    let l_neck_x = neck_center + (left_cheek_x + neck_pinch_x - neck_center) * nw;
-    let neck_waist_w = waist_ctrl_w * (1.0 + (nw - 1.0) * 0.32);
+    let neck_inset = 2.0 / props.neck_width;
+    let neck_waist_w = waist_ctrl_w * (1.0 + (props.neck_width - 1.0) * 0.32);
 
     let mut pb = PathBuilder::new();
     pb.move_to(crown.x, crown.y);
@@ -485,23 +714,50 @@ fn build_unified_silhouette(
     let c2 = head.local(right_cheek_x + 1.5, cheek_ctrl_top_y);
     pb.cubic_to(c1.x, c1.y, c2.x, c2.y, r_cheek.x, r_cheek.y);
 
-    let c3 = head.local(r_neck_x, neck_ctrl_y);
-    let c4 = body.pt(neck_waist_w, waist_ctrl_y + breath * 0.5);
+    let cheek_round = head.local(right_cheek_x, 17.0);
+    let cheek_slope = lerpf(1.01, 0.88, lie);
+    let jaw_round = head.local(right_cheek_x * cheek_slope, 22.0);
+    pb.cubic_to(
+        cheek_round.x,
+        cheek_round.y,
+        jaw_round.x,
+        jaw_round.y,
+        r_jaw.x,
+        r_jaw.y,
+    );
+
+    let jaw_ctrl_y = lerpf(34.0, 24.5, lie);
+    let shoulder_ctrl_y = lerpf(waist_ctrl_y + breath * 0.5, -28.0, lie);
+    let shoulder_ctrl_x = lerpf(neck_waist_w, hip_half_w, lie);
+    let neck_x = |x: f32| x * jaw_width + x.signum() * lerpf(0.9, -neck_inset, lie);
+    let c3 = head.local(neck_x(right_cheek_x), jaw_ctrl_y);
+    let c4 = chin(shoulder_ctrl_x, shoulder_ctrl_y, 27.0, 26.0);
     pb.cubic_to(c3.x, c3.y, c4.x, c4.y, r_hip.x, r_hip.y);
 
-    let c5 = body.pt(bot_outer_w, 5.0);
-    let c6 = body.pt(bot_inner_w, 12.0);
+    let c5 = chin(bot_outer_w, 5.0, 17.0, 30.0);
+    let c6 = chin(bot_inner_w, 12.0, 11.0, 31.0);
     pb.cubic_to(c5.x, c5.y, c6.x, c6.y, r_bot.x, r_bot.y);
 
     pb.line_to(l_bot.x, l_bot.y);
 
-    let c7 = body.pt(-bot_inner_w, 12.0);
-    let c8 = body.pt(-bot_outer_w, 5.0);
+    let c7 = chin(-bot_inner_w, 12.0, -11.0, 31.0);
+    let c8 = chin(-bot_outer_w, 5.0, -17.0, 30.0);
     pb.cubic_to(c7.x, c7.y, c8.x, c8.y, l_hip.x, l_hip.y);
 
-    let c9 = body.pt(-neck_waist_w, waist_ctrl_y + breath * 0.5);
-    let c10 = head.local(l_neck_x, neck_ctrl_y);
-    pb.cubic_to(c9.x, c9.y, c10.x, c10.y, l_cheek.x, l_cheek.y);
+    let c9 = chin(-shoulder_ctrl_x, shoulder_ctrl_y, -27.0, 26.0);
+    let c10 = head.local(neck_x(left_cheek_x), jaw_ctrl_y);
+    pb.cubic_to(c9.x, c9.y, c10.x, c10.y, l_jaw.x, l_jaw.y);
+
+    let jaw_round = head.local(left_cheek_x * cheek_slope, 22.0);
+    let cheek_round = head.local(left_cheek_x, 17.0);
+    pb.cubic_to(
+        jaw_round.x,
+        jaw_round.y,
+        cheek_round.x,
+        cheek_round.y,
+        l_cheek.x,
+        l_cheek.y,
+    );
 
     let c11 = head.local(left_cheek_x - 1.5, cheek_ctrl_top_y);
     let c12 = head.local(-crown_ctrl_w + cheek_shift * 0.3, crown_base_y + crown_drop);
@@ -578,29 +834,7 @@ fn draw_maru_silhouette(
         return;
     }
 
-    // 2. 5-stop horizontal taupe grey-brown fur gradient for lush 3D cylindrical volume
-    let cg = spec.palette.coat_gradient;
-    let grad_stops = vec![
-        GradientStop::new(0.00, to_color(cg[0])),
-        GradientStop::new(0.20, to_color(cg[1])),
-        GradientStop::new(0.48, to_color(cg[2])),
-        GradientStop::new(0.74, to_color(cg[3])),
-        GradientStop::new(1.00, to_color(cg[4])),
-    ];
-    if let Some(shader) = LinearGradient::new(
-        Point::from_xy(bounds.left() - 2.0, bounds.top()),
-        Point::from_xy(bounds.right() + 2.0, bounds.top()),
-        grad_stops,
-        SpreadMode::Pad,
-        Transform::identity(),
-    ) {
-        let paint = Paint {
-            shader,
-            anti_alias: true,
-            ..Paint::default()
-        };
-        pixmap.fill_path(&sil_path, &paint, FillRule::Winding, transform, None);
-    }
+    fill_tabby_coat(pixmap, &sil_path, spec, transform);
 
     // Continuous throat coordinate field (adapted from KuroCat TabbyCoat.hpp)
     let map_coat = |x: f32, y: f32| -> Vec2 {
@@ -633,7 +867,6 @@ fn draw_maru_silhouette(
 
     let dark_paint = solid_paint(spec.palette.stripe_dark);
     let soft_paint = solid_paint(spec.palette.stripe_soft);
-    let hi_paint = solid_paint(spec.palette.fur_highlight);
 
     // 3. Maru's bold forked charcoal mackerel flank stripes (batched into 2 paths!)
     {
@@ -685,28 +918,44 @@ fn draw_maru_silhouette(
         }
     }
 
-    // 4. Warm sandy-cream lower belly patch (authentic to IMG_0798.jpg & IMG_3531.jpg — soft 2-tier feather!)
-    let belly_center = map_coat(0.0, 74.0);
-    let belly_rx = 26.0 * bw;
-    let belly_ry = 32.0 * sy.max(0.5);
-    if let Some(outer) = ellipse_path(belly_center.x, belly_center.y + 3.0, belly_rx, belly_ry) {
+    let belly = [
+        CubicSeg::new(16.0, -54.0, 27.0, -39.0, 28.0, -18.0),
+        CubicSeg::new(29.0, 0.0, 18.0, 12.0, 1.0, 12.0),
+        CubicSeg::new(-16.0, 12.0, -29.0, 3.0, -28.0, -16.0),
+        CubicSeg::new(-27.0, -36.0, -15.0, -53.0, 0.0, -52.0),
+    ];
+    let belly_top = body.pt(0.0, -52.0);
+    let belly_bottom = body.pt(0.0, 12.0);
+    let belly_alpha = |alpha| (alpha * (1.0 - 0.78 * lie_s)) as u8;
+    if let Some(path) = mapped_cubic_path((0.0, -52.0), &belly, |x, y| body.pt(x, y))
+        && let Some(shader) = LinearGradient::new(
+            Point::from_xy(belly_top.x, belly_top.y),
+            Point::from_xy(belly_bottom.x, belly_bottom.y),
+            vec![
+                GradientStop::new(
+                    0.0,
+                    to_color(spec.palette.belly_outer.with_alpha(belly_alpha(50.0))),
+                ),
+                GradientStop::new(
+                    0.70,
+                    to_color(spec.palette.belly_core.with_alpha(belly_alpha(195.0))),
+                ),
+                GradientStop::new(
+                    1.0,
+                    to_color(spec.palette.belly_outer.with_alpha(belly_alpha(190.0))),
+                ),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        )
+    {
         pixmap.fill_path(
-            &outer,
-            &solid_paint(spec.palette.belly_outer.with_alpha(128)),
-            FillRule::Winding,
-            transform,
-            body_mask,
-        );
-    }
-    if let Some(core) = ellipse_path(
-        belly_center.x,
-        belly_center.y + 4.0,
-        belly_rx * 0.68,
-        belly_ry * 0.68,
-    ) {
-        pixmap.fill_path(
-            &core,
-            &solid_paint(spec.palette.belly_core.with_alpha(195)),
+            &path,
+            &Paint {
+                shader,
+                anti_alias: true,
+                ..Paint::default()
+            },
             FillRule::Winding,
             transform,
             body_mask,
@@ -715,8 +964,8 @@ fn draw_maru_silhouette(
 
     // 5. Maru's signature curved dark charcoal "chest necklace" bands right under the chin!
     for &(y_mid, y_edge, half_x, w_stroke, alpha) in &[
-        (36.0_f32, 24.0_f32, 34.0_f32, 3.6_f32, 215u8),
-        (50.0_f32, 38.0_f32, 30.0_f32, 2.7_f32, 165u8),
+        (36.0_f32, 30.0_f32, 22.0_f32, 2.2_f32, 105u8),
+        (46.0_f32, 43.0_f32, 16.0_f32, 1.6_f32, 68u8),
     ] {
         let p_l = map_coat(-half_x, y_edge);
         let p_c = map_coat(0.0, y_mid);
@@ -735,167 +984,7 @@ fn draw_maru_silhouette(
         }
     }
 
-    // 6. Maru's 3D Facial Markings: Forehead "M", Cleopatra Cheek Sweeps, White Muzzle & Chin!
-    // Batched into 4 combined fill passes (highlights, dark stripes, soft cheek, whisker dots) + muzzles.
-    {
-        let hl = [
-            CubicSeg::new(4.0, -22.0, 6.0, -18.0, 6.0, -12.0),
-            CubicSeg::new(8.0, -16.0, 9.0, -23.0, 11.0, -27.0),
-            CubicSeg::new(9.0, -31.0, 6.0, -32.0, 4.0, -32.0),
-            CubicSeg::new(3.0, -30.0, 2.0, -28.0, 1.0, -26.0),
-        ];
-        let m_outer = [
-            CubicSeg::new(11.5, -30.0, 8.5, -26.5, 6.2, -23.5),
-            CubicSeg::new(4.2, -20.0, 4.2, -16.0, 3.2, -13.0),
-            CubicSeg::new(1.2, -15.5, 1.2, -20.5, 2.4, -24.0),
-            CubicSeg::new(4.4, -27.5, 6.5, -27.5, 7.6, -31.5),
-            CubicSeg::new(8.6, -33.5, 8.6, -34.5, 8.6, -36.5),
-            CubicSeg::new(9.6, -36.5, 10.6, -36.5, 11.5, -35.5),
-        ];
-        let m_mid = [
-            CubicSeg::new(3.4, -31.0, 3.6, -27.5, 2.6, -24.0),
-            CubicSeg::new(1.6, -21.5, 0.8, -20.0, 0.6, -18.0),
-            CubicSeg::new(0.0, -21.5, 0.0, -26.0, 0.0, -29.0),
-            CubicSeg::new(0.0, -31.5, 0.2, -33.5, 1.0, -34.5),
-        ];
-        let temple = [
-            CubicSeg::new(16.5, -27.0, 11.5, -21.5, 9.5, -14.5),
-            CubicSeg::new(14.5, -17.5, 18.0, -23.0, 21.5, -27.0),
-            CubicSeg::new(24.5, -29.0, 26.5, -29.0, 27.5, -31.0),
-            CubicSeg::new(25.5, -33.5, 21.5, -34.5, 18.5, -34.5),
-        ];
-        let cheek_hi = [
-            CubicSeg::new(36.0, -14.0, 32.0, -8.5, 26.0, -6.5),
-            CubicSeg::new(30.5, -4.5, 35.0, -6.5, 38.5, -8.5),
-            CubicSeg::new(41.0, -10.0, 43.0, -10.0, 46.0, -10.0),
-            CubicSeg::new(46.0, -12.0, 46.0, -13.0, 45.0, -14.0),
-        ];
-        let cheek_mid = [
-            CubicSeg::new(40.0, -1.0, 36.5, 5.2, 30.0, 7.2),
-            CubicSeg::new(27.0, 9.0, 25.0, 9.2, 23.0, 9.2),
-            CubicSeg::new(26.5, 12.2, 32.0, 11.2, 35.2, 9.2),
-            CubicSeg::new(34.0, 11.5, 32.0, 13.5, 29.8, 14.5),
-            CubicSeg::new(36.2, 13.5, 40.5, 7.5, 47.0, 7.2),
-            CubicSeg::new(49.0, 4.2, 49.0, 2.2, 48.0, 0.0),
-        ];
-        let cheek_lo = [
-            CubicSeg::new(38.0, 12.5, 34.0, 20.5, 24.5, 20.5),
-            CubicSeg::new(32.0, 23.5, 37.5, 19.5, 45.0, 17.5),
-            CubicSeg::new(47.0, 15.5, 47.0, 13.5, 46.0, 12.5),
-        ];
-        let brow = [
-            CubicSeg::new(14.0, -17.0, 20.0, -19.0, 25.0, -17.0),
-            CubicSeg::new(21.0, -17.0, 16.0, -15.0, 13.0, -12.0),
-            CubicSeg::new(12.0, -12.0, 12.0, -12.0, 11.0, -13.0),
-        ];
-        let muz = [
-            CubicSeg::new(8.0, 5.5, 14.5, 6.5, 19.0, 7.0),
-            CubicSeg::new(22.0, 8.5, 23.5, 12.0, 21.5, 15.5),
-            CubicSeg::new(18.0, 20.0, 8.5, 22.0, 3.0, 19.5),
-            CubicSeg::new(1.2, 16.0, 1.5, 12.0, 2.5, 8.5),
-        ];
-
-        let mut hi_pb = PathBuilder::new();
-        let mut dark_pb = PathBuilder::new();
-        let mut soft_pb = PathBuilder::new();
-        let mut dots_pb = PathBuilder::new();
-
-        for sign in [-1.0_f32, 1.0_f32] {
-            let f = |x: f32, y: f32| head.face(sign * x, y + if sign < 0.0 { -0.45 } else { 0.0 });
-            append_mapped_cubic(&mut hi_pb, (1.0, -26.0), &hl, f);
-            append_mapped_cubic(&mut hi_pb, (11.0, -13.0), &brow, f);
-            append_mapped_cubic(&mut dark_pb, (11.5, -35.5), &m_outer, f);
-            append_mapped_cubic(&mut dark_pb, (1.0, -34.5), &m_mid, f);
-            append_mapped_cubic(&mut dark_pb, (18.5, -34.5), &temple, f);
-            append_mapped_cubic(&mut dark_pb, (45.0, -14.0), &cheek_hi, f);
-            append_mapped_cubic(&mut dark_pb, (48.0, 0.0), &cheek_mid, f);
-            append_mapped_cubic(&mut soft_pb, (46.0, 12.5), &cheek_lo, f);
-
-            for &(dx, dy) in &[(11.4_f32, 12.2_f32), (14.8, 12.8), (13.3, 15.0)] {
-                let dot = f(dx, dy);
-                append_ellipse(
-                    &mut dots_pb,
-                    dot.x,
-                    dot.y,
-                    0.72 * head.scale,
-                    0.55 * head.scale,
-                );
-            }
-        }
-
-        if let Some(p) = hi_pb.finish() {
-            pixmap.fill_path(&p, &hi_paint, FillRule::Winding, transform, sil_mask);
-        }
-        if let Some(p) = dark_pb.finish() {
-            pixmap.fill_path(&p, &dark_paint, FillRule::Winding, transform, sil_mask);
-        }
-        if let Some(p) = soft_pb.finish() {
-            pixmap.fill_path(&p, &soft_paint, FillRule::Winding, transform, sil_mask);
-        }
-
-        let mut muz_pb = PathBuilder::new();
-        let mut muz_core_pb = PathBuilder::new();
-        for sign in [-1.0_f32, 1.0_f32] {
-            let f = |x: f32, y: f32| head.face(sign * x, y + if sign < 0.0 { -0.45 } else { 0.0 });
-            append_mapped_cubic(&mut muz_pb, (2.5, 8.5), &muz, f);
-            let m_center = f(10.5, 13.0);
-            append_ellipse(
-                &mut muz_core_pb,
-                m_center.x,
-                m_center.y,
-                8.8 * head.scale,
-                6.2 * head.scale,
-            );
-        }
-        if let Some(p) = muz_pb.finish() {
-            pixmap.fill_path(
-                &p,
-                &solid_paint(spec.palette.muzzle_cream.with_alpha(165)),
-                FillRule::Winding,
-                transform,
-                sil_mask,
-            );
-        }
-        if let Some(p) = muz_core_pb.finish() {
-            pixmap.fill_path(
-                &p,
-                &solid_paint(spec.palette.muzzle_cream.with_alpha(195)),
-                FillRule::Winding,
-                transform,
-                sil_mask,
-            );
-        }
-        if let Some(dp) = dots_pb.finish() {
-            pixmap.fill_path(
-                &dp,
-                &solid_paint(spec.palette.whisker_dots),
-                FillRule::Winding,
-                transform,
-                sil_mask,
-            );
-        }
-    }
-
-    // Soft white chin puff right below the mouth (2-tier soft feather)
-    let chin = head.face(0.0, 19.5);
-    if let Some(chin_ell) = ellipse_path(chin.x, chin.y, 11.5 * head.scale, 6.2 * head.scale) {
-        pixmap.fill_path(
-            &chin_ell,
-            &solid_paint(spec.palette.muzzle_cream.with_alpha(145)),
-            FillRule::Winding,
-            transform,
-            sil_mask,
-        );
-    }
-    if let Some(chin_core) = ellipse_path(chin.x, chin.y, 7.6 * head.scale, 4.1 * head.scale) {
-        pixmap.fill_path(
-            &chin_core,
-            &solid_paint(spec.palette.muzzle_cream.with_alpha(185)),
-            FillRule::Winding,
-            transform,
-            sil_mask,
-        );
-    }
+    draw_face_markings(pixmap, head, spec, transform, sil_mask);
 
     // 7. Cozy warm silhouette outline
     pixmap.stroke_path(
@@ -963,9 +1052,7 @@ fn draw_maru_silhouette(
     }
 }
 
-/// Shared limb renderer obeying Red-Line #1 (identical shoulder fade `0.04->0.32`,
-/// 3 charcoal bracelet rings, and smooth smoky paw fade `0.70->0.86` across raised,
-/// hind, and drag limbs!).
+/// Draws the same shoulder fade, tabby rings and dark paw in every pose.
 #[allow(clippy::too_many_arguments)]
 fn draw_limb(
     pixmap: &mut Pixmap,
@@ -978,8 +1065,7 @@ fn draw_limb(
     spec: &CatCharacterSpec,
     transform: Transform,
     outline_only: bool,
-    paw_fade_start: f32,
-    paw_fade_end: f32,
+    alpha: f32,
 ) {
     const STEPS: usize = 10;
     let eval_q = |t: f32| -> Vec2 {
@@ -990,17 +1076,19 @@ fn draw_limb(
         let u = 1.0 - t;
         ((ctrl - start) * (2.0 * u) + (end - ctrl) * (2.0 * t)).normalized()
     };
+    let width_at = |t: f32| lerpf(start_w, end_w, t) - 14.0 * t * (1.0 - t);
+    let tint = |color: Rgba8| color.with_alpha((color.a as f32 * alpha).round() as u8);
 
-    let mut left_pts = Vec::with_capacity(STEPS + 1);
-    let mut right_pts = Vec::with_capacity(STEPS + 1);
+    let mut left_pts = [Vec2::ZERO; STEPS + 1];
+    let mut right_pts = [Vec2::ZERO; STEPS + 1];
     for i in 0..=STEPS {
         let t = (i as f32) / (STEPS as f32);
         let p = eval_q(t);
         let tan = eval_dt(t);
         let n = Vec2::new(-tan.y, tan.x);
-        let hw = lerpf(start_w, end_w, t) * 0.5;
-        left_pts.push(p + n * hw);
-        right_pts.push(p - n * hw);
+        let hw = width_at(t) * 0.5;
+        left_pts[i] = p + n * hw;
+        right_pts[i] = p - n * hw;
     }
 
     let mut pb = PathBuilder::new();
@@ -1011,13 +1099,12 @@ fn draw_limb(
         pb.line_to(p.x, p.y);
     }
     let tan1 = eval_dt(1.0);
-    let paw_r = end_w * 0.58;
-    let tip_apex = end + tan1 * (paw_r * 0.95);
-    let lc = *left_pts.last().unwrap() + tan1 * (paw_r * 0.8);
-    let rc = *right_pts.last().unwrap() + tan1 * (paw_r * 0.8);
+    let paw_depth = end_w * 0.39;
+    let cap = tan1 * (paw_depth * 4.0 / 3.0);
+    let lc = *left_pts.last().unwrap() + cap;
     let r_end = *right_pts.last().unwrap();
-    pb.quad_to(lc.x, lc.y, tip_apex.x, tip_apex.y);
-    pb.quad_to(rc.x, rc.y, r_end.x, r_end.y);
+    let rc = r_end + cap;
+    pb.cubic_to(lc.x, lc.y, rc.x, rc.y, r_end.x, r_end.y);
     for p in right_pts.iter().rev().skip(1) {
         pb.line_to(p.x, p.y);
     }
@@ -1031,7 +1118,7 @@ fn draw_limb(
     if outline_only {
         pixmap.stroke_path(
             &limb_path,
-            &solid_paint(Rgba8::rgb(255, 255, 255)),
+            &solid_paint(tint(Rgba8::rgb(255, 255, 255))),
             &round_stroke(3.6),
             transform,
             None,
@@ -1042,6 +1129,7 @@ fn draw_limb(
     let Some(mask) = masks.fill_primary(&limb_path, transform) else {
         return;
     };
+    let bounds = limb_path.bounds();
 
     // 1. Shoulder fade 0.04 -> 0.32 into Maru's grey-brown leg base
     if let Some(shader) = LinearGradient::new(
@@ -1050,8 +1138,8 @@ fn draw_limb(
         vec![
             GradientStop::new(0.00, to_color(spec.palette.leg_base.with_alpha(0))),
             GradientStop::new(0.04, to_color(spec.palette.leg_base.with_alpha(0))),
-            GradientStop::new(0.32, to_color(spec.palette.leg_base)),
-            GradientStop::new(1.00, to_color(spec.palette.leg_base)),
+            GradientStop::new(0.32, to_color(tint(spec.palette.leg_base))),
+            GradientStop::new(1.00, to_color(tint(spec.palette.leg_base))),
         ],
         SpreadMode::Pad,
         Transform::identity(),
@@ -1061,7 +1149,7 @@ fn draw_limb(
             anti_alias: true,
             ..Paint::default()
         };
-        pixmap.fill_path(&limb_path, &paint, FillRule::Winding, transform, None);
+        pixmap.fill_rect(bounds, &paint, transform, Some(mask));
     }
 
     // 2. Three wavy charcoal mackerel bracelet rings along Maru's arm (batched dark rings)
@@ -1070,7 +1158,7 @@ fn draw_limb(
         let p = eval_q(tc);
         let tan = eval_dt(tc);
         let n = Vec2::new(-tan.y, tan.x);
-        let w = lerpf(start_w, end_w, tc);
+        let w = width_at(tc);
         p + n * (side * w)
     };
     let ring_segs = [
@@ -1084,7 +1172,7 @@ fn draw_limb(
     {
         pixmap.fill_path(
             &rp,
-            &solid_paint(spec.palette.stripe_soft),
+            &solid_paint(tint(spec.palette.stripe_soft)),
             FillRule::Winding,
             transform,
             Some(mask),
@@ -1099,25 +1187,22 @@ fn draw_limb(
     if let Some(rp) = dark_rings_pb.finish() {
         pixmap.fill_path(
             &rp,
-            &solid_paint(spec.palette.stripe_dark),
+            &solid_paint(tint(spec.palette.stripe_dark)),
             FillRule::Winding,
             transform,
             Some(mask),
         );
     }
 
-    // 3. Smooth smoky-charcoal paw fade (`0.70 -> 0.86` active, `0.74 -> 0.85` drag) — NO hard cut!
+    // 3. Smooth smoky-charcoal paw fade from wrist to paw.
     if let Some(shader) = LinearGradient::new(
         Point::from_xy(start.x, start.y),
         Point::from_xy(end.x, end.y),
         vec![
             GradientStop::new(0.0, to_color(spec.palette.paw_dark.with_alpha(0))),
-            GradientStop::new(
-                paw_fade_start,
-                to_color(spec.palette.paw_dark.with_alpha(0)),
-            ),
-            GradientStop::new(paw_fade_end, to_color(spec.palette.paw_dark)),
-            GradientStop::new(1.0, to_color(spec.palette.paw_dark)),
+            GradientStop::new(0.70, to_color(spec.palette.paw_dark.with_alpha(0))),
+            GradientStop::new(0.86, to_color(tint(spec.palette.paw_dark))),
+            GradientStop::new(1.0, to_color(tint(spec.palette.paw_dark))),
         ],
         SpreadMode::Pad,
         Transform::identity(),
@@ -1127,28 +1212,38 @@ fn draw_limb(
             anti_alias: true,
             ..Paint::default()
         };
-        pixmap.fill_path(&limb_path, &paint, FillRule::Winding, transform, None);
+        pixmap.fill_rect(bounds, &paint, transform, Some(mask));
     }
 
-    // 4. Seamless outer outline starting after the shoulder blend (`t >= 0.20`) — batched into 1 Path!
+    // 4. Fade the contour in below the shoulder.
     let mut edge_pb = PathBuilder::new();
     edge_pb.move_to(left_pts[2].x, left_pts[2].y);
     for p in &left_pts[3..] {
         edge_pb.line_to(p.x, p.y);
     }
-    let l_last = *left_pts.last().unwrap();
-    let r_last = *right_pts.last().unwrap();
-    let lc2 = l_last + tan1 * (paw_r * 0.8);
-    let rc2 = r_last + tan1 * (paw_r * 0.8);
-    edge_pb.quad_to(lc2.x, lc2.y, tip_apex.x, tip_apex.y);
-    edge_pb.quad_to(rc2.x, rc2.y, r_last.x, r_last.y);
+    edge_pb.cubic_to(lc.x, lc.y, rc.x, rc.y, r_end.x, r_end.y);
     for p in right_pts[2..right_pts.len() - 1].iter().rev() {
         edge_pb.line_to(p.x, p.y);
     }
-    if let Some(edge_path) = edge_pb.finish() {
+    if let Some(edge_path) = edge_pb.finish()
+        && let Some(shader) = LinearGradient::new(
+            Point::from_xy(start.x, start.y),
+            Point::from_xy(end.x, end.y),
+            vec![
+                GradientStop::new(0.25, to_color(spec.palette.outline.with_alpha(0))),
+                GradientStop::new(0.88, to_color(tint(spec.palette.outline))),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        )
+    {
         pixmap.stroke_path(
             &edge_path,
-            &solid_paint(spec.palette.outline),
+            &Paint {
+                shader,
+                anti_alias: true,
+                ..Paint::default()
+            },
             &round_stroke(1.35),
             transform,
             None,
@@ -1156,188 +1251,21 @@ fn draw_limb(
     }
     let n1 = Vec2::new(-tan1.y, tan1.x);
     let mut toes_pb = PathBuilder::new();
-    for side in [-2.3_f32, 2.3_f32] {
-        let p0 = end + n1 * side + tan1 * 1.4;
-        let p1 = end + n1 * (side * 0.85) + tan1 * (paw_r * 0.78);
+    for side in [-0.18_f32, 0.18_f32] {
+        let p0 = end + n1 * (side * end_w) + tan1 * 1.1;
+        let p1 = end + n1 * (side * end_w * 0.84) + tan1 * (paw_depth * 0.82);
         toes_pb.move_to(p0.x, p0.y);
         toes_pb.line_to(p1.x, p1.y);
     }
     if let Some(toes) = toes_pb.finish() {
         pixmap.stroke_path(
             &toes,
-            &solid_paint(spec.palette.crease),
+            &solid_paint(tint(spec.palette.crease)),
             &round_stroke(1.0),
             transform,
             None,
         );
     }
-}
-
-/// Idle seated front leg (matching Red-Line #1: shoulder fade `0.04->0.32`, bracelet rings,
-/// smooth smoky paw fade `0.58->0.78`).
-fn draw_idle_front_leg(
-    pixmap: &mut Pixmap,
-    masks: &mut ScratchMasks,
-    top: Vec2,
-    bottom: Vec2,
-    alpha: f32,
-    spec: &CatCharacterSpec,
-    transform: Transform,
-) {
-    if alpha <= 0.01 {
-        return;
-    }
-    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let hw_top = 8.4_f32;
-    let hw_bot = 8.2_f32;
-
-    let mut pb = PathBuilder::new();
-    pb.move_to(top.x - hw_top, top.y);
-    pb.line_to(top.x + hw_top, top.y);
-    pb.quad_to(
-        top.x + hw_top + 1.0,
-        (top.y + bottom.y) * 0.5,
-        bottom.x + hw_bot,
-        bottom.y,
-    );
-    pb.cubic_to(
-        bottom.x + hw_bot,
-        bottom.y + 7.5,
-        bottom.x - hw_bot,
-        bottom.y + 7.5,
-        bottom.x - hw_bot,
-        bottom.y,
-    );
-    pb.quad_to(
-        top.x - hw_top - 1.0,
-        (top.y + bottom.y) * 0.5,
-        top.x - hw_top,
-        top.y,
-    );
-    pb.close();
-    let Some(path) = pb.finish() else {
-        return;
-    };
-    let Some(mask) = masks.fill_primary(&path, transform) else {
-        return;
-    };
-
-    // 1. Shoulder fade 0.04 -> 0.32
-    if let Some(shader) = LinearGradient::new(
-        Point::from_xy(top.x, top.y),
-        Point::from_xy(bottom.x, bottom.y + 6.0),
-        vec![
-            GradientStop::new(0.00, to_color(spec.palette.leg_base.with_alpha(0))),
-            GradientStop::new(0.04, to_color(spec.palette.leg_base.with_alpha(0))),
-            GradientStop::new(0.32, to_color(spec.palette.leg_base.with_alpha(a))),
-            GradientStop::new(1.00, to_color(spec.palette.leg_base.with_alpha(a))),
-        ],
-        SpreadMode::Pad,
-        Transform::identity(),
-    ) {
-        let paint = Paint {
-            shader,
-            anti_alias: true,
-            ..Paint::default()
-        };
-        pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
-    }
-
-    // 2. Two horizontal charcoal bracelet rings
-    for &(frac, col) in &[
-        (0.34_f32, spec.palette.stripe_soft),
-        (0.56_f32, spec.palette.stripe_dark),
-    ] {
-        let ry = lerpf(top.y, bottom.y, frac);
-        if let Some(ring) = rounded_rect_path(top.x - 10.0, ry - 2.2, 20.0, 4.2, 2.0) {
-            pixmap.fill_path(
-                &ring,
-                &solid_paint(col.with_alpha((a as u16 * 220 / 255) as u8)),
-                FillRule::Winding,
-                transform,
-                Some(mask),
-            );
-        }
-    }
-
-    // 3. Smooth smoky charcoal paw fade `0.58 -> 0.78`
-    if let Some(shader) = LinearGradient::new(
-        Point::from_xy(top.x, top.y),
-        Point::from_xy(bottom.x, bottom.y + 6.0),
-        vec![
-            GradientStop::new(0.00, to_color(spec.palette.paw_dark.with_alpha(0))),
-            GradientStop::new(0.58, to_color(spec.palette.paw_dark.with_alpha(0))),
-            GradientStop::new(0.78, to_color(spec.palette.paw_dark.with_alpha(a))),
-            GradientStop::new(1.00, to_color(spec.palette.paw_dark.with_alpha(a))),
-        ],
-        SpreadMode::Pad,
-        Transform::identity(),
-    ) {
-        let paint = Paint {
-            shader,
-            anti_alias: true,
-            ..Paint::default()
-        };
-        pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
-    }
-
-    // 4. Side creases & rounded bottom paw contour + toe lines
-    let line_col = spec
-        .palette
-        .outline
-        .with_alpha((a as u16 * 210 / 255) as u8);
-    let mut seam = PathBuilder::new();
-    seam.move_to(top.x - hw_top - 0.2, lerpf(top.y, bottom.y, 0.28));
-    seam.line_to(bottom.x - hw_bot, bottom.y);
-    seam.cubic_to(
-        bottom.x - hw_bot,
-        bottom.y + 7.5,
-        bottom.x + hw_bot,
-        bottom.y + 7.5,
-        bottom.x + hw_bot,
-        bottom.y,
-    );
-    seam.line_to(top.x + hw_top + 0.2, lerpf(top.y, bottom.y, 0.28));
-    if let Some(sp) = seam.finish() {
-        pixmap.stroke_path(
-            &sp,
-            &solid_paint(line_col),
-            &round_stroke(1.35),
-            transform,
-            None,
-        );
-    }
-    for dx in [-2.6_f32, 2.6_f32] {
-        if let Some(toe) = polyline_path(&[
-            Vec2::new(bottom.x + dx, bottom.y + 1.5),
-            Vec2::new(bottom.x + dx * 0.9, bottom.y + 5.2),
-        ]) {
-            pixmap.stroke_path(
-                &toe,
-                &solid_paint(spec.palette.crease.with_alpha((a as u16 * 190 / 255) as u8)),
-                &round_stroke(1.0),
-                transform,
-                None,
-            );
-        }
-    }
-}
-
-/// Cozy chest-tuck paw pose (inspired by Littleone video `00:01-00:03` when one paw types).
-fn draw_tuck_paw(
-    pixmap: &mut Pixmap,
-    masks: &mut ScratchMasks,
-    shoulder: Vec2,
-    side_sign: f32,
-    tuck: f32,
-    spec: &CatCharacterSpec,
-    transform: Transform,
-) {
-    let paw_pos = shoulder + Vec2::new(-side_sign * 10.5, 22.0 - 4.0 * tuck);
-    let ctrl = shoulder + Vec2::new(side_sign * 3.0, 21.0);
-    draw_limb(
-        pixmap, masks, shoulder, ctrl, paw_pos, 17.0, 14.2, spec, transform, false, 0.64, 0.82,
-    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1351,88 +1279,81 @@ fn draw_front_paws(
     transform: Transform,
     outline_only: bool,
 ) {
-    let lie_s = smooth01(pose.lie_intensity);
-    let idle_alpha = 1.0 - smoothstep(0.48, 0.78, lie_s);
-    let bw = spec.proportions.body_width;
-    let sh_x = 20.0 * bw * spec.proportions.arm_spacing;
-    let head_bottom = head.center.y + 44.0 * head.scale;
-    let sh_y = (seat.y - 44.0).max(head_bottom);
+    let lie = smooth01(pose.lie_intensity);
+    let width = spec.proportions.body_width;
+    let shoulder_x = 20.0 * width * spec.proportions.arm_spacing;
+    let shoulder_y = (seat.y - 44.0).max(head.center.y + 39.0 * head.scale);
 
-    let left_sh = Vec2::new(seat.x - sh_x, sh_y);
-    let right_sh = Vec2::new(seat.x + sh_x, sh_y);
-
-    // Left front paw (viewer-left)
-    if pose.left_paw_active || pose.left_paw_on_mouse {
-        let mut target = pose.left_paw;
-        if pose.left_paw_on_mouse {
-            target.y += pose.scroll_paw_offset;
-        }
-        let mid = left_sh.lerp(target, 0.48) + Vec2::new(-10.0, -8.0);
-        draw_limb(
-            pixmap,
-            masks,
-            left_sh,
-            mid,
-            target,
-            18.5,
-            13.5,
-            spec,
-            transform,
-            outline_only,
-            0.70,
-            0.86,
-        );
-    } else if !outline_only && pose.left_paw_tuck > 0.12 && spec.cozy_tuck_paw && lie_s < 0.3 {
-        draw_tuck_paw(
-            pixmap,
-            masks,
-            left_sh,
+    for (side, active, on_pointer, target, tuck) in [
+        (
             -1.0,
+            pose.left_paw_active,
+            pose.left_paw_on_mouse,
+            pose.left_paw,
             pose.left_paw_tuck,
-            spec,
-            transform,
-        );
-    } else if !outline_only && idle_alpha > 0.01 {
-        let top = Vec2::new(seat.x - 16.5 * bw, sh_y - 2.0);
-        let bot = Vec2::new(seat.x - 16.0 * bw, seat.y + 8.5);
-        draw_idle_front_leg(pixmap, masks, top, bot, idle_alpha, spec, transform);
-    }
-
-    // Right front paw (viewer-right)
-    if pose.right_paw_active || pose.right_paw_on_mouse {
-        let mut target = pose.right_paw;
-        if pose.right_paw_on_mouse {
-            target.y += pose.scroll_paw_offset;
-        }
-        let mid = right_sh.lerp(target, 0.48) + Vec2::new(10.0, -8.0);
-        draw_limb(
-            pixmap,
-            masks,
-            right_sh,
-            mid,
-            target,
-            18.5,
-            13.5,
-            spec,
-            transform,
-            outline_only,
-            0.70,
-            0.86,
-        );
-    } else if !outline_only && pose.right_paw_tuck > 0.12 && spec.cozy_tuck_paw && lie_s < 0.3 {
-        draw_tuck_paw(
-            pixmap,
-            masks,
-            right_sh,
+        ),
+        (
             1.0,
+            pose.right_paw_active,
+            pose.right_paw_on_mouse,
+            pose.right_paw,
             pose.right_paw_tuck,
-            spec,
-            transform,
-        );
-    } else if !outline_only && idle_alpha > 0.01 {
-        let top = Vec2::new(seat.x + 16.5 * bw, sh_y - 2.0);
-        let bot = Vec2::new(seat.x + 16.0 * bw, seat.y + 8.5);
-        draw_idle_front_leg(pixmap, masks, top, bot, idle_alpha, spec, transform);
+        ),
+    ] {
+        let shoulder = seat + Vec2::new(side * shoulder_x, shoulder_y - seat.y);
+        if active || on_pointer {
+            let end = target
+                + Vec2::new(
+                    0.0,
+                    if on_pointer {
+                        pose.scroll_paw_offset
+                    } else {
+                        0.0
+                    },
+                );
+            let elbow = shoulder.lerp(end, 0.48) + Vec2::new(side * 10.0, -8.0);
+            draw_limb(
+                pixmap,
+                masks,
+                shoulder,
+                elbow,
+                end,
+                18.5,
+                15.0,
+                spec,
+                transform,
+                outline_only,
+                1.0,
+            );
+        } else {
+            let fold = if spec.cozy_tuck_paw {
+                smooth01(tuck) * (1.0 - smoothstep(0.10, 0.30, lie))
+            } else {
+                0.0
+            };
+            let rest_shoulder = Vec2::new(seat.x + side * 17.5 * width, shoulder_y - 12.0);
+            let rest = seat + Vec2::new(side * 16.0 * width, 9.0);
+            let tucked = shoulder + Vec2::new(-side * 9.0, 20.0);
+            let pillow = Vec2::new(head.center.x + side * 10.0, seat.y + 1.5);
+            let end = rest.lerp(tucked, fold).lerp(pillow, lie);
+            let start = rest_shoulder
+                .lerp(shoulder, fold)
+                .lerp(pillow + Vec2::new(side * 6.0, -10.0), lie);
+            let elbow = start.lerp(end, 0.48) + Vec2::new(side * lerpf(1.0, 12.0, fold), 0.0);
+            draw_limb(
+                pixmap,
+                masks,
+                start,
+                elbow,
+                end,
+                16.5,
+                lerpf(16.5, 16.0, fold),
+                spec,
+                transform,
+                outline_only,
+                1.0,
+            );
+        }
     }
 }
 
@@ -1466,8 +1387,7 @@ fn draw_hind_foot(
         spec,
         transform,
         outline_only,
-        0.70,
-        0.86,
+        1.0,
     );
 }
 
@@ -1480,7 +1400,7 @@ fn draw_eye_3d(
     pose: &CatPose,
     transform: Transform,
 ) {
-    let proj = project_head_3d(sign * 17.2, -2.0, 27.5, head.yaw_rad, head.pitch_rad);
+    let proj = project_head_3d(sign * 17.4, -4.8, 27.5, head.yaw_rad, head.pitch_rad);
     let eye_normal = head.yaw_rad + sign * 0.34;
     let fore_x = (eye_normal.cos() / 0.34_f32.cos()).clamp(0.64, 1.06);
     let fore_y = (head.pitch_rad * 0.85).cos().clamp(0.78, 1.03);
@@ -1537,30 +1457,14 @@ fn draw_eye_3d(
     // Priority 1: Happy closed smiling arc (Petting & Password Privacy!)
     if pose.is_happy_closed_eyes() {
         let mut pb = PathBuilder::new();
-        pb.move_to(-11.2, 1.0);
-        pb.quad_to(sign * 1.2, 4.2, 11.2, 1.0);
+        let lift = if pose.password_focused { 4.0 } else { -7.0 };
+        pb.move_to(-11.2, 2.0);
+        pb.quad_to(sign * 1.2, lift, 11.2, 2.0);
         if let Some(arc) = pb.finish() {
             pixmap.stroke_path(
                 &arc,
                 &solid_paint(spec.eyes.closed_lid),
                 &round_stroke(2.5),
-                eye_ts,
-                None,
-            );
-        }
-        return;
-    }
-
-    // Priority 1b: Peaceful sleeping downward arc
-    if pose.sleepiness > 0.62 && pose.scruff_startle < 0.15 {
-        let mut pb = PathBuilder::new();
-        pb.move_to(-10.5, 0.4);
-        pb.quad_to(0.0, 5.2, 10.5, 0.4);
-        if let Some(arc) = pb.finish() {
-            pixmap.stroke_path(
-                &arc,
-                &solid_paint(spec.eyes.closed_lid),
-                &round_stroke(2.4),
                 eye_ts,
                 None,
             );
@@ -1594,54 +1498,63 @@ fn draw_eye_3d(
         return;
     }
 
-    // Priority 3: Open 2.5D eye (antialiased clip mask — zero 80x80 supersample hack needed!)
-    let hunt = pose.hunt_intensity.clamp(0.0, 1.0);
+    // Priority 3: Open 2.5D eye (sleek slightly-squinted almond + vertical slit at rest,
+    // widening dramatically into huge glossy round boba eyes during Hunting / Scruff Drag!)
+    let hunt = pose.hunt_intensity.max(pose.scruff_drag).clamp(0.0, 1.0);
     let closure = pose
         .effective_eye_closure()
         .max(pose.scruff_startle * 0.44)
         .clamp(0.0, 1.0);
-    if closure >= 0.99 {
+    let drowsy = smoothstep(0.28, 0.80, pose.sleepiness.max(pose.lie_intensity));
+    // Subtle upward feline outer-corner slant at rest, relaxing toward round in hunting/drowsy
+    let cant_deg = (-sign * 0.11 * (1.0 - hunt * 0.72) * (1.0 - drowsy)).to_degrees();
+    let open_ts = eye_ts.pre_rotate(cant_deg);
+    let rx = lerpf(13.8 + 1.2 * hunt, 10.6, drowsy);
+    let ry = lerpf(8.8, 13.8, hunt);
+    let lid_y = lerpf(2.5, 5.4, drowsy);
+    let corner = lerpf(0.6, lerpf(1.6, 0.5, drowsy), closure);
+    if closure >= 0.995 {
         let mut pb = PathBuilder::new();
-        pb.move_to(-10.5, 1.0);
-        pb.quad_to(0.0, 3.6, 10.5, 1.0);
+        pb.move_to(-rx, corner);
+        pb.cubic_to(-rx * 0.67, lid_y, rx * 0.67, lid_y, rx, corner);
         if let Some(arc) = pb.finish() {
             pixmap.stroke_path(
                 &arc,
                 &solid_paint(spec.eyes.closed_lid),
-                &round_stroke(2.3),
-                eye_ts,
+                &round_stroke(lerpf(1.7, 2.25, drowsy)),
+                open_ts,
                 None,
             );
         }
         return;
     }
 
-    let cant_deg = (sign * 0.06 * (1.0 - hunt * 0.6)).to_degrees();
-    let open_ts = eye_ts.pre_rotate(cant_deg);
-    let rx = 11.8 + 1.2 * hunt;
-    let ry = 10.6 + 1.9 * hunt;
-    let Some(eye_ellipse) = ellipse_path(0.0, 0.0, rx, ry) else {
+    let closed_mid = lerpf(corner, lid_y, 0.75);
+    // Slightly lowered relaxed upper eyelid at rest for Maru's signature chill squint
+    let rest_upper_relax = (1.0 - hunt) * 1.15;
+    let top = lerpf(-ry + rest_upper_relax, closed_mid, closure);
+    let bottom = lerpf(ry, closed_mid, closure);
+    let edge_x = rx * lerpf(lerpf(0.86, 0.98, hunt), 0.68, closure);
+    let upper_edge = lerpf(corner, top, lerpf(0.42, 0.60, hunt));
+    let lower_edge = lerpf(corner, bottom, lerpf(0.50, 0.60, hunt));
+    let mut eye = PathBuilder::new();
+    eye.move_to(-rx, corner);
+    eye.cubic_to(-edge_x, upper_edge, -rx * 0.52, top, 0.0, top);
+    eye.cubic_to(rx * 0.52, top, edge_x, upper_edge, rx, corner);
+    eye.cubic_to(edge_x, lower_edge, rx * 0.52, bottom, 0.0, bottom);
+    eye.cubic_to(-rx * 0.52, bottom, -edge_x, lower_edge, -rx, corner);
+    eye.close();
+    let Some(eye_shape) = eye.finish() else {
         return;
     };
 
-    let eye_bounds = Some(eye_ellipse.bounds());
-    if masks.fill_primary(&eye_ellipse, open_ts).is_none() {
+    let eye_bounds = Some(eye_shape.bounds());
+    if masks.fill_primary(&eye_shape, open_ts).is_none() {
         return;
     }
 
-    // Eyelid top-down curtain
-    if closure > 0.01 {
-        let y_top = -ry + 2.0 * ry * closure;
-        let h_open = (2.0 * ry * (1.0 - closure)).max(0.5);
-        if let Some(open_rect) =
-            rounded_rect_path(-rx - 2.0, y_top, 2.0 * rx + 4.0, h_open + 2.0, 0.0)
-        {
-            masks.intersect_primary_with_tertiary(&open_rect, open_ts, eye_bounds);
-        }
-    }
-
-    // Angry V-brow clip
-    if pose.anger_intensity > 0.08 {
+    let angry = pose.anger_intensity > 0.08;
+    if angry {
         let drop = pose.anger_intensity * 8.2;
         let inner_x = -sign * (rx + 4.0);
         let outer_x = sign * (rx + 4.0);
@@ -1675,20 +1588,16 @@ fn draw_eye_3d(
             anti_alias: true,
             ..Paint::default()
         };
-        let iris_mask = if closure > 0.01 || pose.anger_intensity > 0.08 {
-            clip_mask
-        } else {
-            None
-        };
-        pixmap.fill_path(&eye_ellipse, &paint, FillRule::Winding, open_ts, iris_mask);
+        let iris_mask = if angry { clip_mask } else { None };
+        pixmap.fill_path(&eye_shape, &paint, FillRule::Winding, open_ts, iris_mask);
     }
 
-    // 2. Pupil morphing smoothly from vertical slit -> huge round boba eye!
-    let px = pose.eye_gaze.x * (4.2 - 1.2 * hunt);
-    let py = pose.eye_gaze.y * (3.6 - 1.0 * hunt);
-    let normal_w = 5.0 * pose.pupil_scale;
-    let normal_h = 13.5 * pose.pupil_scale.min(1.12);
-    let hunt_diam = 18.6_f32;
+    // 2. Crisp feline vertical slit pupil at rest -> dilates into large glossy boba eye during hunting!
+    let px = pose.eye_gaze.x * (4.4 - 1.5 * hunt);
+    let py = pose.eye_gaze.y * (2.6 - 0.6 * hunt);
+    let normal_w = 5.2 * pose.pupil_scale.min(1.20);
+    let normal_h = 11.4 * pose.pupil_scale.min(1.14);
+    let hunt_diam = 21.8_f32;
     let pupil_w = lerpf(normal_w, hunt_diam, hunt);
     let pupil_h = lerpf(normal_h, hunt_diam, hunt);
 
@@ -1702,19 +1611,12 @@ fn draw_eye_3d(
         );
     }
 
-    // 3. Catchlights (subtle glint at rest, bright anime/boba sparkle in hunting!)
-    let glint_alpha = if hunt > 0.20 {
-        (((hunt - 0.20) / 0.50).min(1.0) * 240.0) as u8
-    } else {
-        165
-    };
-    let glint_r = if hunt > 0.20 { 2.3 + 0.9 * hunt } else { 1.45 };
-    if let Some(glint) = ellipse_path(
-        px - pupil_w * 0.22 - 1.2,
-        py - pupil_h * 0.22 - 1.0,
-        glint_r,
-        glint_r,
-    ) {
+    // 3. Catchlights (subtle glint at rest, bright twin anime/boba sparkle in hunting!)
+    let glint_alpha = lerpf(175.0, 245.0, hunt) as u8;
+    let glint_r = lerpf(1.45, 2.85, hunt);
+    let glint_x = px - lerpf(1.8, pupil_w * 0.22, hunt);
+    let glint_y = py - lerpf(2.2, pupil_h * 0.24, hunt);
+    if let Some(glint) = ellipse_path(glint_x, glint_y, glint_r, glint_r) {
         pixmap.fill_path(
             &glint,
             &solid_paint(Rgba8::rgba(255, 255, 255, glint_alpha)),
@@ -1723,37 +1625,42 @@ fn draw_eye_3d(
             clip_mask,
         );
     }
-    if hunt > 0.40
-        && let Some(glint2) = ellipse_path(px + pupil_w * 0.18, py + pupil_h * 0.20, 1.35, 1.35)
-    {
-        pixmap.fill_path(
-            &glint2,
-            &solid_paint(Rgba8::rgba(255, 255, 255, (hunt * 200.0) as u8)),
-            FillRule::Winding,
-            open_ts,
-            clip_mask,
-        );
+    if hunt > 0.22 {
+        let h2 = ((hunt - 0.22) / 0.78).clamp(0.0, 1.0);
+        let glint2_r = 0.75 + 0.85 * h2;
+        if let Some(glint2) =
+            ellipse_path(px + pupil_w * 0.19, py + pupil_h * 0.20, glint2_r, glint2_r)
+        {
+            pixmap.fill_path(
+                &glint2,
+                &solid_paint(Rgba8::rgba(255, 255, 255, (205.0 * h2) as u8)),
+                FillRule::Winding,
+                open_ts,
+                clip_mask,
+            );
+        }
     }
 
-    // 4. Maru's iconic dark charcoal eyeliner rim!
+    // 4. Maru's iconic dark charcoal eyeliner rim + slightly bolder relaxed upper lash line!
+    let rim_mask = if angry { clip_mask } else { None };
     pixmap.stroke_path(
-        &eye_ellipse,
+        &eye_shape,
         &solid_paint(spec.eyes.eyeliner_rim),
-        &round_stroke(1.65),
+        &round_stroke(lerpf(1.65, 2.2, drowsy * closure)),
         open_ts,
-        clip_mask,
+        rim_mask,
     );
-    // Crisp upper lash accent
-    let mut lash_pb = PathBuilder::new();
-    lash_pb.move_to(-rx * 0.92, -ry * 0.22);
-    lash_pb.quad_to(0.0, -ry * 1.12, rx * 0.92, -ry * 0.22);
-    if let Some(lash) = lash_pb.finish() {
+    let mut upper_lid = PathBuilder::new();
+    upper_lid.move_to(-rx * 0.96, corner);
+    upper_lid.cubic_to(-edge_x, upper_edge, -rx * 0.52, top, 0.0, top);
+    upper_lid.cubic_to(rx * 0.52, top, edge_x, upper_edge, rx * 0.96, corner);
+    if let Some(lid_path) = upper_lid.finish() {
         pixmap.stroke_path(
-            &lash,
+            &lid_path,
             &solid_paint(spec.eyes.eyeliner_rim),
-            &round_stroke(1.8),
+            &round_stroke(lerpf(2.25, 1.85, hunt)),
             open_ts,
-            clip_mask,
+            rim_mask,
         );
     }
 }
@@ -1858,29 +1765,32 @@ fn draw_head_features(
         }
     }
 
-    // 4. Bright white 3D whiskers (3 per side)
+    // 4. Three curved whiskers fan out past each cheek.
+    let mut whiskers = PathBuilder::new();
     for sign in [-1.0_f32, 1.0_f32] {
-        for &(ry, ty, len) in &[
-            (10.2_f32, 8.0_f32, 24.0_f32),
-            (13.4, 13.8, 26.0),
-            (16.4, 19.2, 22.0),
+        for (root_x, root_y, tip_x, tip_y) in [
+            (22.0, 10.5, 44.0, 6.8),
+            (23.0, 13.5, 46.0, 13.8),
+            (21.5, 16.0, 42.0, 21.0),
         ] {
-            let p0 = head.face(sign * 21.0, ry);
-            let p1 = head.face(sign * (21.0 + len * 0.55), (ry + ty) * 0.5 - 0.6);
-            let p2 = head.face(sign * (21.0 + len), ty);
-            let mut wpb = PathBuilder::new();
-            wpb.move_to(p0.x, p0.y);
-            wpb.quad_to(p1.x, p1.y, p2.x, p2.y);
-            if let Some(w) = wpb.finish() {
-                pixmap.stroke_path(
-                    &w,
-                    &solid_paint(spec.palette.whiskers),
-                    &round_stroke(1.15),
-                    transform,
-                    None,
-                );
-            }
+            let lift = pose.pet_head_intensity * 2.8 + pose.hunt_intensity * 1.5
+                - 3.5 * pose.lie_intensity;
+            let p0 = head.face(sign * root_x, root_y);
+            let p1 = head.face(sign * 36.0, lerpf(root_y, tip_y, 0.55) - 2.6 - lift);
+            let p2 = head.face(sign * tip_x, tip_y - lift);
+            whiskers.move_to(p0.x, p0.y);
+            whiskers.quad_to(p1.x, p1.y, p2.x, p2.y);
         }
+    }
+    if let Some(path) = whiskers.finish() {
+        let color = spec.palette.whiskers.blend(spec.palette.outline, 0.25);
+        pixmap.stroke_path(
+            &path,
+            &solid_paint(color),
+            &round_stroke(1.3),
+            transform,
+            None,
+        );
     }
 
     // 5. Episodic anger comic vein mark
@@ -2054,156 +1964,124 @@ fn draw_music_headphones(
     }
 }
 
-/// Front-facing "long cat" scruff drag pose preserving Red-Line #1 (identical forearms) and Red-Line #2 (headphones).
-#[allow(clippy::too_many_arguments)]
+/// The head faces the viewer while the suspended rump peeks out to one side.
 fn draw_scruff_drag(
     pixmap: &mut Pixmap,
     masks: &mut ScratchMasks,
-    kb_cache: &mut KeyboardCache,
-    font: Option<&Font>,
-    text_cache: &mut GlyphTextCache,
     spec: &CatCharacterSpec,
     pose: &CatPose,
-    theme: &DeskTheme,
     transform: Transform,
 ) {
-    let bw = spec.proportions.body_width;
-    let hs = spec.proportions.head_scale;
+    let side = match pose.handedness {
+        DeskHandedness::RightHanded => 1.0,
+        DeskHandedness::LeftHanded => -1.0,
+    };
+    let lift = smooth01(pose.scruff_drag);
     let seat = pose.handedness.seat_anchor();
-    let head_center = Vec2::new(seat.x, 84.0);
-    let pinch = Vec2::new(head_center.x, head_center.y - 34.0 * hs);
-    let pendulum_deg = (pose.scruff_swing * 0.16).clamp(-0.17, 0.17).to_degrees();
-
-    let drag_ts = transform
-        .pre_translate(pinch.x, pinch.y)
-        .pre_rotate(pendulum_deg)
-        .pre_translate(-pinch.x, -pinch.y);
-
     let head = HeadCtx {
-        center: head_center,
+        center: pose
+            .seated_head_center()
+            .lerp(seat + Vec2::new(-side * 17.0, -96.0), lift),
         yaw_rad: pose.head_yaw * YAW_PER_UNIT * 0.4,
         pitch_rad: pose.head_pitch * PITCH_PER_UNIT * 0.4,
         tilt: pose.head_tilt * 0.35,
-        scale: hs,
+        scale: spec.proportions.head_scale * lerpf(1.0, 1.35, lift),
     };
+    let hinge = head.local(0.0, -32.0);
+    let swing = pose.scruff_swing.clamp(-1.2, 1.2);
+    let vertical = pose.scruff_swing_y.clamp(-1.0, 1.0);
+    let ts = transform
+        .pre_translate(hinge.x, hinge.y)
+        .pre_rotate((swing * 0.16 * lift).to_degrees())
+        .pre_translate(-hinge.x, -hinge.y);
 
-    let torso_len = lerpf(114.0, 98.0, pose.scruff_startle) * (1.0 + pose.scruff_swing_y * 0.08);
-    let hip_lag_x = pose.scruff_swing * 18.0 * (1.0 - 0.35 * pose.scruff_startle);
-    let rump = Vec2::new(head_center.x + hip_lag_x, head_center.y + torso_len);
-
-    // 1. Limp drooping ringed tail with solid black tip (stays comfortably inside canvas!)
-    let tail_dir = match pose.handedness {
-        DeskHandedness::RightHanded => 1.0_f32,
-        DeskHandedness::LeftHanded => -1.0_f32,
+    let rump = seat
+        + Vec2::new(
+            (5.0 * side - 6.0 * swing) * lift,
+            (-57.0 + vertical * 5.0) * lift,
+        );
+    let back = |x: f32, y: f32| {
+        let arch = 20.0 * lift * smooth01((-y - 20.0) / 45.0);
+        rump + Vec2::new(
+            side * x * spec.proportions.body_width * lerpf(0.64, 0.86, lift),
+            y * lerpf(1.30, 1.12, lift) - arch,
+        )
     };
-    let t_root = Vec2::new(rump.x + tail_dir * 26.0 * bw, rump.y - 8.0);
-    let t_swing_x = pose.scruff_tail_swing * 22.0;
+    let root = back(60.0, -33.0);
+    let phase = pose.tail_phase * 2.0;
+    // The tip follows the base with a delay, and keeps swishing when the hand is still.
+    let mid_sway = side * 7.0 * phase.sin() - pose.scruff_tail_swing * 13.0;
+    let tip_sway = side * 14.0 * (phase - 0.8).sin() - pose.scruff_tail_swing * 27.0;
+    let seated_tail = compute_tail_curve(
+        pose.seated_anchor(),
+        spec,
+        pose,
+        smooth01(pose.lie_intensity),
+    );
+    let tip = root
+        + Vec2::new(
+            side * 13.0 + tip_sway,
+            (73.0 - tip_sway.abs() * 0.15) * spec.proportions.tail_length,
+        );
     let tail = TailBezier {
-        root: t_root,
-        c1: t_root + Vec2::new(tail_dir * 16.0 + t_swing_x * 0.4, 22.0),
-        c2: t_root + Vec2::new(tail_dir * 12.0 + t_swing_x * 0.8, 46.0),
-        tip: t_root + Vec2::new(tail_dir * 8.0 + t_swing_x, 68.0),
-        width: 11.0 * spec.proportions.tail_thickness,
+        root: seated_tail.root.lerp(root, lift),
+        c1: seated_tail
+            .c1
+            .lerp(root + Vec2::new(side * 17.0, 15.0), lift),
+        c2: seated_tail
+            .c2
+            .lerp(root + Vec2::new(side * 19.0 + mid_sway, 47.0), lift),
+        tip: seated_tail.tip.lerp(tip, lift),
+        width: lerpf(
+            seated_tail.width,
+            13.0 * spec.proportions.tail_thickness,
+            lift,
+        ),
     };
-    draw_tail(pixmap, masks, &tail, spec, drag_ts, false);
+    draw_tail(pixmap, masks, &tail, spec, ts, false, 0.0);
 
-    // 2. Dangling hind legs
-    for sign in [-1.0_f32, 1.0_f32] {
-        let hip = Vec2::new(rump.x + sign * 24.0 * bw, rump.y - 4.0);
-        let tip = Vec2::new(hip.x + sign * 8.0 + pose.scruff_swing * 14.0, hip.y + 42.0);
-        let ctrl = hip.lerp(tip, 0.5) + Vec2::new(sign * 4.0, 4.0);
+    // Far and near hind paws hang at staggered depths below the belly.
+    for (hip_x, length, offset) in [(21.0, 37.0, 1.6), (55.0, 43.0, 0.0)] {
+        let hip = back(hip_x, -18.0);
+        let angle = (pose.tail_phase * 3.0 + offset).sin() * 0.12 - swing * 0.30;
+        let tip = hip + Vec2::new(0.0, lerpf(27.0, length + vertical * 5.0, lift)).rotate(-angle);
+        let knee = hip.lerp(tip, 0.52) + Vec2::new(side * 4.0, 2.0);
         draw_limb(
-            pixmap, masks, hip, ctrl, tip, 16.0, 12.5, spec, drag_ts, false, 0.74, 0.85,
+            pixmap, masks, hip, knee, tip, 21.0, 17.0, spec, ts, false, 1.0,
+        );
+    }
+    draw_rounded_back(pixmap, masks, spec, ts, false, back);
+
+    // Use the same spring-driven wrists as the physics rig, independently of desk layout.
+    for (paw_side, tip) in [(-1.0, pose.left_paw), (1.0, pose.right_paw)] {
+        let shoulder = head.local(paw_side * 19.0, 12.0);
+        let elbow = shoulder.lerp(tip, 0.53) + Vec2::new(paw_side * 3.0 + swing * 3.0, 3.0);
+        draw_limb(
+            pixmap, masks, shoulder, elbow, tip, 28.0, 23.0, spec, ts, false, 1.0,
         );
     }
 
-    // 3. 3D Ears
-    draw_ears(pixmap, masks, &head, spec, pose, drag_ts, false);
-
-    // 4. Stretched front-facing long-cat torso + head silhouette
-    let body = BodyCtx {
-        seat: rump,
-        width: bw * 0.90,
-        squash: 1.08,
-        lie: 0.0,
-        tilt: pose.scruff_swing * 0.08,
-    };
-    draw_maru_silhouette(pixmap, masks, &head, &body, spec, pose, 0.0, drag_ts, false);
-
-    // 5. Face features
-    draw_head_features(pixmap, masks, &head, spec, pose, drag_ts);
-
-    // 6. Carried 0.74x miniature desk gear (mouse tucked right beside keyboard!)
-    let carry_scale = 0.74_f32;
-    let carry_pivot = Vec2::new(rump.x + 2.0, (head_center.y + 112.0).min(220.0));
-    let carry_rot_deg = (pose.scruff_swing * 0.12).to_degrees();
-    let carry_ts = drag_ts
-        .pre_translate(carry_pivot.x, carry_pivot.y)
-        .pre_rotate(carry_rot_deg)
-        .pre_scale(carry_scale, carry_scale)
-        .pre_translate(-seat.x, -264.0);
-
-    // Draw mouse slightly closer to keyboard so Maru's paw grips it cleanly!
-    let mut carried_pose = pose.clone();
-    let mouse_inward = match pose.handedness {
-        DeskHandedness::RightHanded => Vec2::new(14.0, -4.0),
-        DeskHandedness::LeftHanded => Vec2::new(-14.0, -4.0),
-    };
-    carried_pose.mouse_slide = mouse_inward;
-    draw_mouse(pixmap, masks, &carried_pose, theme, carry_ts);
-    draw_keyboard(
-        pixmap, kb_cache, font, text_cache, pose, theme, carry_ts, false,
-    );
-
-    // 7. Front arms gripping mouse (on mouse side) + keyboard edge (on kb side), Red-Line #1!
-    let sh_y = head_center.y + 42.0 * hs;
-    let carried_mouse_local =
-        (carried_pose.live_mouse_center() - Vec2::new(seat.x, 264.0)) * carry_scale;
-    let carried_mouse_pt = carry_pivot + carried_mouse_local.rotate(carry_rot_deg.to_radians());
-
-    let (left_grip, right_grip) = match pose.handedness {
-        DeskHandedness::RightHanded => (
-            carried_mouse_pt + Vec2::new(3.0, -2.0),
-            carry_pivot + Vec2::new(42.0, -6.0),
-        ),
-        DeskHandedness::LeftHanded => (
-            carry_pivot + Vec2::new(-42.0, -6.0),
-            carried_mouse_pt + Vec2::new(-3.0, -2.0),
-        ),
-    };
-    let left_sh = Vec2::new(head_center.x - 24.0 * bw, sh_y);
-    let right_sh = Vec2::new(head_center.x + 24.0 * bw, sh_y);
-    draw_limb(
-        pixmap,
-        masks,
-        left_sh,
-        left_sh.lerp(left_grip, 0.5) + Vec2::new(-12.0, 6.0),
-        left_grip,
-        18.0,
-        13.5,
-        spec,
-        drag_ts,
-        false,
-        0.74,
-        0.85,
-    );
-    draw_limb(
-        pixmap,
-        masks,
-        right_sh,
-        right_sh.lerp(right_grip, 0.5) + Vec2::new(12.0, 6.0),
-        right_grip,
-        18.0,
-        13.5,
-        spec,
-        drag_ts,
-        false,
-        0.74,
-        0.85,
-    );
-
-    // 8. Retain headphones during drag (Red-Line #2!)
-    draw_music_headphones(pixmap, &head, spec, pose, drag_ts);
+    draw_ears(pixmap, &head, spec, pose, ts, false);
+    let cheeks = [
+        CubicSeg::new(23.0, -31.0, 41.0, -20.0, 45.0, -3.0),
+        CubicSeg::new(52.0, 21.0, 33.0, 29.0, 0.0, 29.0),
+        CubicSeg::new(-33.0, 29.0, -52.0, 21.0, -45.0, -3.0),
+        CubicSeg::new(-41.0, -20.0, -23.0, -31.0, 0.0, -31.0),
+    ];
+    if let Some(face) = mapped_cubic_path((0.0, -31.0), &cheeks, |x, y| head.local(x, y)) {
+        fill_tabby_coat(pixmap, &face, spec, ts);
+        let mask = masks.fill_primary(&face, ts);
+        draw_face_markings(pixmap, &head, spec, ts, mask);
+        pixmap.stroke_path(
+            &face,
+            &solid_paint(spec.palette.outline),
+            &round_stroke(1.8),
+            ts,
+            None,
+        );
+    }
+    draw_head_features(pixmap, masks, &head, spec, pose, ts);
+    draw_music_headphones(pixmap, &head, spec, pose, ts);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2217,12 +2095,12 @@ struct BakedCoatKey {
     head_yaw_24: i32,
     head_pitch_24: i32,
     head_tilt_24: i32,
-    head_offset_y_4: i32,
+    head_center_y_4: i32,
     body_shift_x_4: i32,
     body_tilt_24: i32,
-    body_squash_24: i32,
-    lie_24: i32,
-    breath_2: i32,
+    body_squash_128: i32,
+    lie_512: i32,
+    breath: i32,
     ear_fold_16: i32,
     ear_twitch_16: i32,
     dizzy_24: i32,
@@ -2270,12 +2148,12 @@ impl BakedCoatCache {
             head_yaw_24: (pose.head_yaw * 24.0).round() as i32,
             head_pitch_24: (pose.head_pitch * 24.0).round() as i32,
             head_tilt_24: (pose.head_tilt * 24.0).round() as i32,
-            head_offset_y_4: (pose.head_offset_y * 4.0).round() as i32,
+            head_center_y_4: (head.center.y * 4.0).round() as i32,
             body_shift_x_4: (pose.body_shift_x * 4.0).round() as i32,
             body_tilt_24: (pose.body_tilt * 24.0).round() as i32,
-            body_squash_24: (pose.body_squash * 24.0).round() as i32,
-            lie_24: (pose.lie_intensity * 24.0).round() as i32,
-            breath_2: (breath * 2.0).round() as i32,
+            body_squash_128: (pose.body_squash * 128.0).round() as i32,
+            lie_512: (pose.lie_intensity * 512.0).round() as i32,
+            breath: (breath * if pose.lie_intensity > 0.01 { 12.0 } else { 2.0 }).round() as i32,
             ear_fold_16: (pose.ear_fold * 16.0).round() as i32,
             ear_twitch_16: (pose.ear_twitch * 16.0).round() as i32,
             dizzy_24: if pose.dizzy_intensity > 0.01 {
@@ -2290,11 +2168,13 @@ impl BakedCoatCache {
         if self.key.as_ref() != Some(&want_key) || self.pixmap.is_none() {
             // Compute tight pixel bounding box around Maru's head (with ears) + seated torso
             let cx = body.seat.x;
+            let left = (cx - 92.0).min(head.center.x - 70.0);
+            let right = (cx + 92.0).max(head.center.x + 70.0);
             let corners = [
-                Vec2::new(cx - 88.0, head.center.y - 72.0),
-                Vec2::new(cx + 88.0, head.center.y - 72.0),
-                Vec2::new(cx + 92.0, body.seat.y + 42.0),
-                Vec2::new(cx - 92.0, body.seat.y + 42.0),
+                Vec2::new(left, head.center.y - 72.0),
+                Vec2::new(right, head.center.y - 72.0),
+                Vec2::new(right, body.seat.y + 42.0),
+                Vec2::new(left, body.seat.y + 42.0),
             ];
             let mut min_x = f32::INFINITY;
             let mut min_y = f32::INFINITY;
@@ -2327,7 +2207,17 @@ impl BakedCoatCache {
                 pm.fill(tiny_skia::Color::TRANSPARENT);
                 self.local_masks.ensure_size(crop_w, crop_h);
                 if pose.white_sticker_outline {
-                    draw_ears(pm, &mut self.local_masks, head, spec, pose, local_ts, true);
+                    draw_curled_body(
+                        pm,
+                        &mut self.local_masks,
+                        body,
+                        spec,
+                        pose,
+                        breath,
+                        local_ts,
+                        true,
+                    );
+                    draw_ears(pm, head, spec, pose, local_ts, true);
                     draw_maru_silhouette(
                         pm,
                         &mut self.local_masks,
@@ -2340,7 +2230,17 @@ impl BakedCoatCache {
                         true,
                     );
                 }
-                draw_ears(pm, &mut self.local_masks, head, spec, pose, local_ts, false);
+                draw_curled_body(
+                    pm,
+                    &mut self.local_masks,
+                    body,
+                    spec,
+                    pose,
+                    breath,
+                    local_ts,
+                    false,
+                );
+                draw_ears(pm, head, spec, pose, local_ts, false);
                 draw_maru_silhouette(
                     pm,
                     &mut self.local_masks,
@@ -2426,21 +2326,15 @@ pub fn draw_maru_scene(
     }
 
     if pose.scruff_drag > 0.005 {
-        draw_scruff_drag(
-            pixmap, masks, kb_cache, font, text_cache, spec, pose, theme, ts,
-        );
+        draw_scruff_drag(pixmap, masks, spec, pose, ts);
         return;
     }
 
     let lie_s = smooth01(pose.lie_intensity);
     let breath = pose.breathing_offset();
-    let seat_base = pose.handedness.seat_anchor();
-    let seat = Vec2::new(seat_base.x + pose.body_shift_x, seat_base.y + lie_s * 10.0);
+    let seat = pose.seated_anchor();
 
-    let head_center = Vec2::new(
-        seat.x + pose.body_tilt * 36.0 + pose.head_yaw * HEAD_SHIFT_PER_YAW - lie_s * 4.0,
-        HEAD_REST_Y + pose.head_offset_y + pose.head_pitch * 4.8 + breath * 1.1 + lie_s * 58.0,
-    );
+    let head_center = pose.seated_head_center();
 
     let head = HeadCtx {
         center: head_center,
@@ -2486,7 +2380,8 @@ pub fn draw_maru_scene(
     }
 
     // Red-Line #3: cache sleeping cat layer while deeply asleep so sleeping frames cost <0.4ms.
-    let can_cache_sleep = pose.sleepiness >= 0.90
+    let can_cache_sleep = pose.sleepiness >= 0.98
+        && pose.lie_intensity >= 0.998
         && pose.dizzy_intensity < 0.01
         && pose.yawn_amount < 0.01
         && pose.tail_typing < 0.01
@@ -2570,7 +2465,7 @@ fn draw_seated_cat_body(
     }
 
     let tail = compute_tail_curve(seat, spec, pose, lie_s);
-    let tail_in_front = pose.tail_typing > 0.05 || lie_s >= 0.45;
+    let typing_tail = pose.tail_typing > 0.05;
     let holding_gamepad = pose.gamepad.active;
 
     // 2. Optional Pass 1: Unified white sticker outline (ears + silhouette outline are baked in coat_cache!)
@@ -2578,7 +2473,7 @@ fn draw_seated_cat_body(
         if holding_gamepad {
             draw_gamepad_tail(pixmap, seat.x, seat.y, pose, spec, cat_ts, false, true);
         } else {
-            draw_tail(pixmap, masks, &tail, spec, cat_ts, true);
+            draw_tail(pixmap, masks, &tail, spec, cat_ts, true, 0.0);
         }
         draw_hind_foot(pixmap, masks, seat, spec, pose, cat_ts, true);
         draw_front_paws(pixmap, masks, seat, head, spec, pose, cat_ts, true);
@@ -2587,8 +2482,8 @@ fn draw_seated_cat_body(
     // 3. Back tail
     if holding_gamepad {
         draw_gamepad_tail(pixmap, seat.x, seat.y, pose, spec, cat_ts, false, false);
-    } else if !tail_in_front {
-        draw_tail(pixmap, masks, &tail, spec, cat_ts, false);
+    } else if !typing_tail {
+        draw_tail(pixmap, masks, &tail, spec, cat_ts, false, 0.0);
     }
 
     // 4 & 5. 3D Ears + Unified Silhouette + Maru Tabby Coat + Tucked Hind Paws (tight-cropped cache!)
@@ -2623,8 +2518,15 @@ fn draw_seated_cat_body(
     // 10. Front Tail (sleep curl or 4th-key typing) or Gamepad Button Badges
     if holding_gamepad {
         draw_gamepad_badges(pixmap, font, text_cache, seat.x, pose, cat_ts);
-    } else if tail_in_front {
-        draw_tail(pixmap, masks, &tail, spec, cat_ts, false);
+    } else if typing_tail || lie_s > 0.09 {
+        // The tip passes the outer flank first. Reveal progressively more of the
+        // same striped curve as it wraps forward around the resting paws.
+        let from_t = if typing_tail {
+            0.0
+        } else {
+            lerpf(1.0, 0.32, smoothstep(0.09, 0.78, lie_s))
+        };
+        draw_tail(pixmap, masks, &tail, spec, cat_ts, false, from_t);
     }
 }
 
@@ -2665,12 +2567,8 @@ pub fn profile_seated_scene(
     let ts = base_transform;
     let lie_s = smooth01(pose.lie_intensity);
     let breath = pose.breathing_offset();
-    let seat_base = pose.handedness.seat_anchor();
-    let seat = Vec2::new(seat_base.x + pose.body_shift_x, seat_base.y + lie_s * 10.0);
-    let head_center = Vec2::new(
-        seat.x + pose.body_tilt * 36.0 + pose.head_yaw * HEAD_SHIFT_PER_YAW - lie_s * 4.0,
-        HEAD_REST_Y + pose.head_offset_y + pose.head_pitch * 4.8 + breath * 1.1 + lie_s * 58.0,
-    );
+    let seat = pose.seated_anchor();
+    let head_center = pose.seated_head_center();
     let head = HeadCtx {
         center: head_center,
         yaw_rad: pose.head_yaw * YAW_PER_UNIT,
@@ -2696,7 +2594,7 @@ pub fn profile_seated_scene(
     prof.kb_us = t.elapsed().as_secs_f64() * 1e6;
 
     let t = Instant::now();
-    draw_tail(pixmap, masks, &tail, spec, ts, false);
+    draw_tail(pixmap, masks, &tail, spec, ts, false, 0.0);
     prof.tail_us = t.elapsed().as_secs_f64() * 1e6;
 
     let t = Instant::now();

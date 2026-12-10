@@ -10,11 +10,11 @@ use cat_rig::{
 };
 use egui::color_picker::{Alpha, color_picker_color32};
 use egui::{
-    Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Sense, Slider,
-    Stroke, TextureId, Ui, Visuals, vec2,
+    Align, Color32, CornerRadius, Frame, Layout, Margin, Rect, RichText, ScrollArea, Sense, Slider,
+    Stroke, TextureId, Ui, UiBuilder, Visuals, pos2, vec2,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StudioTab {
     Recolor,
     Behavior,
@@ -353,61 +353,85 @@ impl StudioState {
     ) -> StudioActions {
         let mut actions = StudioActions::default();
 
-        let outer = Frame::new()
-            .fill(Color32::from_rgb(0x18, 0x17, 0x1B))
-            .inner_margin(Margin::same(14));
+        // Hard-clamp both columns to the actual visible viewport so neither sidebar nor content
+        // can ever push scrollbars off-screen or cut off bottom controls at any DPI or window size!
+        let full_rect = root_ui.max_rect();
+        root_ui.painter().rect_filled(
+            full_rect,
+            CornerRadius::ZERO,
+            Color32::from_rgb(0x18, 0x17, 0x1B),
+        );
 
-        outer.show(root_ui, |ui| {
-            ui.horizontal_top(|ui| {
-                // LEFT SIDEBAR: Brand + Live Maru Preview + Tab Navigation
-                ui.allocate_ui_with_layout(
-                    vec2(260.0, ui.available_height()),
-                    Layout::top_down(Align::Min),
-                    |ui| {
+        let pad = 12.0_f32;
+        let inner = full_rect.shrink(pad);
+        let inner_w = inner.width().max(260.0);
+        let inner_h = inner.height().max(180.0);
+        let gap = 10.0_f32;
+        let sidebar_w = (256.0_f32).min((inner_w * 0.36).max(196.0));
+        let right_w = (inner_w - sidebar_w - gap).max(200.0);
+
+        // LEFT SIDEBAR: pixel-bounded with independent vertical ScrollArea so nothing clips on short screens
+        let left_rect = Rect::from_min_size(inner.min, vec2(sidebar_w, inner_h));
+        root_ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(left_rect)
+                .layout(Layout::top_down(Align::Min)),
+            |ui| {
+                ui.set_clip_rect(left_rect);
+                ScrollArea::vertical()
+                    .id_salt("studio_sidebar_scroll")
+                    .max_width(sidebar_w)
+                    .max_height(inner_h)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width((sidebar_w - 6.0).max(160.0));
                         self.show_sidebar(ui, cfg, stats, preview_tex, &mut actions);
-                    },
-                );
+                        ui.add_space(6.0);
+                    });
+            },
+        );
 
-                ui.add_space(10.0);
-
-                // RIGHT CONTENT: Active Settings / Recolor Studio Panel (explicit vertical layout!)
-                let content_frame = Frame::new()
-                    .fill(Color32::from_rgb(0x20, 0x1F, 0x25))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x33, 0x30, 0x3A)))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::same(14));
-
-                let right_w = ui.available_width().max(260.0);
-                let right_h = ui.available_height().max(200.0);
-                ui.allocate_ui_with_layout(
-                    vec2(right_w, right_h),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        content_frame.show(ui, |ui| {
-                            ui.set_min_size(vec2(ui.available_width(), ui.available_height()));
-                            ScrollArea::vertical()
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    ui.vertical(|ui| match self.tab {
-                                        StudioTab::Recolor => {
-                                            self.show_recolor_tab(ui, cfg, &mut actions)
-                                        }
-                                        StudioTab::Behavior => {
-                                            self.show_behavior_tab(ui, cfg, &mut actions)
-                                        }
-                                        StudioTab::Audio => {
-                                            self.show_audio_tab(ui, cfg, &mut actions)
-                                        }
-                                        StudioTab::System => {
-                                            self.show_system_tab(ui, cfg, &mut actions)
-                                        }
-                                    });
-                                });
+        // RIGHT CONTENT: pixel-bounded rounded card with visible vertical ScrollArea strictly inside right_rect
+        let right_rect = Rect::from_min_size(
+            pos2(inner.min.x + sidebar_w + gap, inner.min.y),
+            vec2(right_w, inner_h),
+        );
+        root_ui.painter().rect(
+            right_rect,
+            CornerRadius::same(10),
+            Color32::from_rgb(0x20, 0x1F, 0x25),
+            Stroke::new(1.0_f32, Color32::from_rgb(0x33, 0x30, 0x3A)),
+            egui::StrokeKind::Inside,
+        );
+        let right_inner = right_rect.shrink(12.0);
+        root_ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(right_inner)
+                .layout(Layout::top_down(Align::Min)),
+            |ui| {
+                ui.set_clip_rect(right_inner);
+                ScrollArea::vertical()
+                    .id_salt(("studio_content_scroll", self.tab))
+                    .max_width(right_inner.width())
+                    .max_height(right_inner.height())
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        // Reserve 10pt on right for the vertical scrollbar so content never collides with it
+                        ui.set_width((right_inner.width() - 10.0).max(160.0));
+                        ui.vertical(|ui| {
+                            match self.tab {
+                                StudioTab::Recolor => self.show_recolor_tab(ui, cfg, &mut actions),
+                                StudioTab::Behavior => {
+                                    self.show_behavior_tab(ui, cfg, &mut actions)
+                                }
+                                StudioTab::Audio => self.show_audio_tab(ui, cfg, &mut actions),
+                                StudioTab::System => self.show_system_tab(ui, cfg, &mut actions),
+                            }
+                            ui.add_space(10.0);
                         });
-                    },
-                );
-            });
-        });
+                    });
+            },
+        );
 
         actions
     }
@@ -441,7 +465,12 @@ impl StudioState {
             .inner_margin(Margin::same(8));
         preview_card.show(ui, |ui| {
             if let Some((tex_id, size)) = preview_tex {
-                ui.add(egui::Image::new((tex_id, vec2(size[0], size[1]))));
+                let max_img_w = ui.available_width().max(120.0);
+                let scale = (max_img_w / size[0].max(1.0)).min(1.0);
+                ui.add(egui::Image::new((
+                    tex_id,
+                    vec2(size[0] * scale, size[1] * scale),
+                )));
             }
             ui.add_space(4.0);
             ui.label(
@@ -565,9 +594,10 @@ impl StudioState {
             }
         });
 
-        ui.add_space(10.0);
+        ui.add_space(6.0);
         section_heading(ui, "Theme Presets");
         let presets = [
+            DeskTheme::sakura_plum_gradient(),
             DeskTheme::cozy_cream_lime(),
             DeskTheme::pastel_mint(),
             DeskTheme::midnight_navy(),
@@ -599,7 +629,7 @@ impl StudioState {
             }
         });
 
-        ui.add_space(12.0);
+        ui.add_space(8.0);
         section_heading(ui, "Recolor Everything (Click a Slot to Edit Live)");
 
         ui.label(
@@ -617,139 +647,163 @@ impl StudioState {
         );
         self.show_swatch_grid(ui, &ColorSlot::MOUSE_SLOTS, &cfg.theme);
 
-        ui.add_space(10.0);
+        ui.add_space(6.0);
 
-        // Live 2D HSV Color Picker + Quick Actions side-by-side so everything fits without scrolling
+        // Live 2D HSV Color Picker + Quick Actions (responsive: side-by-side when wide, stacked when narrow!)
         let slot = self.active_slot;
         let current = slot.get(&cfg.theme);
-        ui.horizontal_top(|ui| {
-            let picker_card = Frame::new()
-                .fill(Color32::from_rgb(0x27, 0x26, 0x2D))
-                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x3D, 0x3A, 0x46)))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::same(10));
+        let avail_w = ui.available_width();
+        let side_by_side = avail_w >= 435.0;
 
-            picker_card.show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
+        let draw_picker =
+            |ui: &mut Ui, slider_w: f32, cfg: &mut AppConfig, actions: &mut StudioActions| {
+                let picker_card = Frame::new()
+                    .fill(Color32::from_rgb(0x27, 0x26, 0x2D))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x3D, 0x3A, 0x46)))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(8));
+
+                picker_card.show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("Editing: {}", slot.label()))
+                                    .size(13.0)
+                                    .strong()
+                                    .color(Color32::from_rgb(0xF3, 0xEE, 0xE2)),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "#{:02X}{:02X}{:02X}",
+                                    current.r, current.g, current.b
+                                ))
+                                .size(12.0)
+                                .color(Color32::from_rgb(0xC6, 0xCB, 0x7C)),
+                            );
+                        });
+                        ui.add_space(3.0);
+                        let mut color = Color32::from_rgb(current.r, current.g, current.b);
+                        ui.spacing_mut().slider_width = slider_w;
+                        if color_picker_color32(ui, &mut color, Alpha::Opaque) {
+                            let updated = Rgba8::rgba(color.r(), color.g(), color.b(), current.a);
+                            slot.set(&mut cfg.theme, updated);
+                            if matches!(slot, ColorSlot::KeyFill | ColorSlot::KeyAccent) {
+                                cfg.theme.key_row_fills = None;
+                            }
+                            cfg.theme.name = "Custom".into();
+                            actions.config_changed = true;
+                        }
+                    });
+                });
+            };
+
+        let draw_side =
+            |ui: &mut Ui, card_w: f32, cfg: &mut AppConfig, actions: &mut StudioActions| {
+                let side_card = Frame::new()
+                    .fill(Color32::from_rgb(0x25, 0x24, 0x2B))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x39, 0x36, 0x42)))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(10));
+
+                side_card.show(ui, |ui| {
+                    ui.set_width((card_w - 20.0).max(140.0));
+                    ui.vertical(|ui| {
                         ui.label(
-                            RichText::new(format!("Editing: {}", slot.label()))
+                            RichText::new("Legend Ink")
                                 .size(13.0)
                                 .strong()
                                 .color(Color32::from_rgb(0xF3, 0xEE, 0xE2)),
                         );
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for (opt, label) in
+                                [(None, "Auto"), (Some(true), "Dark"), (Some(false), "Light")]
+                            {
+                                if ui
+                                    .selectable_label(cfg.theme.dark_legend_text == opt, label)
+                                    .clicked()
+                                {
+                                    cfg.theme.dark_legend_text = opt;
+                                    actions.config_changed = true;
+                                }
+                            }
+                        });
+
+                        ui.add_space(10.0);
                         ui.label(
-                            RichText::new(format!(
-                                "#{:02X}{:02X}{:02X}",
-                                current.r, current.g, current.b
-                            ))
-                            .size(12.0)
-                            .color(Color32::from_rgb(0xC6, 0xCB, 0x7C)),
+                            RichText::new("Quick Glow Swatches")
+                                .size(12.5)
+                                .strong()
+                                .color(Color32::from_rgb(0xE8, 0xE3, 0xD9)),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                            for quick in [
+                                Rgba8::rgb(0x4D, 0xD8, 0x65),
+                                Rgba8::rgb(0xF5, 0xA6, 0x23),
+                                Rgba8::rgb(0x4F, 0xC3, 0xF7),
+                                Rgba8::rgb(0xF4, 0x8F, 0xB1),
+                                Rgba8::rgb(0xCE, 0x93, 0xD8),
+                                Rgba8::rgb(0xA6, 0xE6, 0xB9),
+                                Rgba8::rgb(0xFA, 0xF8, 0xF2),
+                                Rgba8::rgb(0x24, 0x2B, 0x4A),
+                            ] {
+                                let (r, resp) =
+                                    ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+                                ui.painter().rect(
+                                    r,
+                                    CornerRadius::same(4),
+                                    Color32::from_rgb(quick.r, quick.g, quick.b),
+                                    Stroke::new(
+                                        1.0_f32,
+                                        Color32::from_rgba_unmultiplied(255, 255, 255, 110),
+                                    ),
+                                    egui::StrokeKind::Inside,
+                                );
+                                if resp.clicked() {
+                                    slot.set(
+                                        &mut cfg.theme,
+                                        Rgba8::rgba(quick.r, quick.g, quick.b, current.a),
+                                    );
+                                    if matches!(slot, ColorSlot::KeyFill | ColorSlot::KeyAccent) {
+                                        cfg.theme.key_row_fills = None;
+                                    }
+                                    cfg.theme.name = "Custom".into();
+                                    actions.config_changed = true;
+                                }
+                            }
+                        });
+
+                        ui.add_space(10.0);
+                        if ui.button("Reset Default Theme").clicked() {
+                            let keep_legends = cfg.theme.show_keycap_legends;
+                            cfg.theme = DeskTheme::sakura_plum_gradient();
+                            cfg.theme.show_keycap_legends = keep_legends;
+                            actions.config_changed = true;
+                        }
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Changes apply live to Maru and save to config.toml.")
+                                .size(11.0)
+                                .color(Color32::from_rgb(0x9A, 0x94, 0x8A)),
                         );
                     });
-                    ui.add_space(4.0);
-                    let mut color = Color32::from_rgb(current.r, current.g, current.b);
-                    ui.spacing_mut().slider_width = 176.0;
-                    if color_picker_color32(ui, &mut color, Alpha::Opaque) {
-                        let updated = Rgba8::rgba(color.r(), color.g(), color.b(), current.a);
-                        slot.set(&mut cfg.theme, updated);
-                        cfg.theme.name = "Custom".into();
-                        actions.config_changed = true;
-                    }
                 });
-            });
+            };
 
+        if side_by_side {
+            ui.horizontal_top(|ui| {
+                draw_picker(ui, 152.0, cfg, actions);
+                ui.add_space(8.0);
+                let rem_w = ui.available_width().max(170.0);
+                draw_side(ui, rem_w, cfg, actions);
+            });
+        } else {
+            draw_picker(ui, (avail_w - 50.0).clamp(140.0, 220.0), cfg, actions);
             ui.add_space(8.0);
-
-            let side_card = Frame::new()
-                .fill(Color32::from_rgb(0x25, 0x24, 0x2B))
-                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x39, 0x36, 0x42)))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::same(10));
-
-            side_card.show(ui, |ui| {
-                ui.set_min_width(195.0);
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Legend Ink")
-                            .size(13.0)
-                            .strong()
-                            .color(Color32::from_rgb(0xF3, 0xEE, 0xE2)),
-                    );
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        for (opt, label) in
-                            [(None, "Auto"), (Some(true), "Dark"), (Some(false), "Light")]
-                        {
-                            if ui
-                                .selectable_label(cfg.theme.dark_legend_text == opt, label)
-                                .clicked()
-                            {
-                                cfg.theme.dark_legend_text = opt;
-                                actions.config_changed = true;
-                            }
-                        }
-                    });
-
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new("Quick Glow Swatches")
-                            .size(12.5)
-                            .strong()
-                            .color(Color32::from_rgb(0xE8, 0xE3, 0xD9)),
-                    );
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-                        for quick in [
-                            Rgba8::rgb(0x4D, 0xD8, 0x65),
-                            Rgba8::rgb(0xF5, 0xA6, 0x23),
-                            Rgba8::rgb(0x4F, 0xC3, 0xF7),
-                            Rgba8::rgb(0xF4, 0x8F, 0xB1),
-                            Rgba8::rgb(0xCE, 0x93, 0xD8),
-                            Rgba8::rgb(0xA6, 0xE6, 0xB9),
-                            Rgba8::rgb(0xFA, 0xF8, 0xF2),
-                            Rgba8::rgb(0x24, 0x2B, 0x4A),
-                        ] {
-                            let (r, resp) =
-                                ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
-                            ui.painter().rect(
-                                r,
-                                CornerRadius::same(4),
-                                Color32::from_rgb(quick.r, quick.g, quick.b),
-                                Stroke::new(
-                                    1.0_f32,
-                                    Color32::from_rgba_unmultiplied(255, 255, 255, 110),
-                                ),
-                                egui::StrokeKind::Inside,
-                            );
-                            if resp.clicked() {
-                                slot.set(
-                                    &mut cfg.theme,
-                                    Rgba8::rgba(quick.r, quick.g, quick.b, current.a),
-                                );
-                                cfg.theme.name = "Custom".into();
-                                actions.config_changed = true;
-                            }
-                        }
-                    });
-
-                    ui.add_space(12.0);
-                    if ui.button("Reset Default Theme").clicked() {
-                        let keep_legends = cfg.theme.show_keycap_legends;
-                        cfg.theme = DeskTheme::cozy_cream_lime();
-                        cfg.theme.show_keycap_legends = keep_legends;
-                        actions.config_changed = true;
-                    }
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new("Changes apply live to Maru and save to config.toml.")
-                            .size(11.0)
-                            .color(Color32::from_rgb(0x9A, 0x94, 0x8A)),
-                    );
-                });
-            });
-        });
+            draw_side(ui, avail_w, cfg, actions);
+        }
     }
 
     fn show_swatch_grid(&mut self, ui: &mut Ui, slots: &[ColorSlot], theme: &DeskTheme) {
@@ -862,10 +916,7 @@ impl StudioState {
             (&mut cfg.cozy_appreciation, "Cozy Smile (Every 500 Keys)"),
             (&mut cfg.enable_anger, "Episodic Anger (>= 260 KPM)"),
             (&mut cfg.always_hunt, "Always Hunt (Boba Eyes)"),
-            (
-                &mut cfg.enable_drag_animation,
-                "Scruff Drag Long-Cat Animation",
-            ),
+            (&mut cfg.enable_drag_animation, "Scruff Drag Animation"),
         ] {
             if ui.checkbox(val, label).changed() {
                 actions.config_changed = true;

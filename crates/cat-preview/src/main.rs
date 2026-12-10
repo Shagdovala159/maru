@@ -1,4 +1,6 @@
 use cat_character::{CatCharacterSpec, DeskTheme};
+use cat_input_state::InputState;
+use cat_physics::{CatPhysics, PhysicsConfig, WindowBounds};
 use cat_renderer::{CatPose, CatRenderer, FloatingPill, Particle, ParticleKind, TabletStrokePoint};
 use cat_rig::{
     DeskHandedness, GamepadBoard, GamepadInput, GamepadKey, GamepadLayout, GamepadPose,
@@ -55,10 +57,10 @@ fn save_pixmap_png(pixmap: &Pixmap, path: &PathBuf) {
 }
 
 fn build_6_poses() -> Vec<(&'static str, CatPose, DeskTheme)> {
-    // 1. Idle (Video default Cozy Cream & Lime, blank minimalist keycaps)
+    // 1. Idle (Default Sakura Plum Gradient, blank minimalist keycaps)
     let mut p_idle = CatPose::with_handedness(DeskHandedness::RightHanded);
     p_idle.tail_phase = 0.6;
-    let t_idle = DeskTheme::cozy_cream_lime();
+    let t_idle = DeskTheme::sakura_plum_gradient();
 
     // 2. Typing + Hold + Legends ON + Cozy Tuck-Paw
     let mut p_type = CatPose::with_handedness(DeskHandedness::RightHanded);
@@ -95,7 +97,7 @@ fn build_6_poses() -> Vec<(&'static str, CatPose, DeskTheme)> {
         rotation: -0.02,
         highlighted: true,
     });
-    let mut t_type = DeskTheme::cozy_cream_lime();
+    let mut t_type = DeskTheme::sakura_plum_gradient();
     t_type.show_keycap_legends = true;
 
     // 3. Mouse Sliding + Left Click Lighting + Scroll Wheel Paw Scrub
@@ -187,12 +189,8 @@ fn build_6_poses() -> Vec<(&'static str, CatPose, DeskTheme)> {
     ];
     let t_pet = DeskTheme::midnight_navy();
 
-    // 6. Scruff Drag ("Long Cat") + Retained Music Headphones (Red-Lines #1 & #2!)
-    let mut p_drag = CatPose::with_handedness(DeskHandedness::RightHanded);
-    p_drag.scruff_drag = 1.0;
-    p_drag.scruff_swing = 0.45;
-    p_drag.scruff_swing_y = 0.15;
-    p_drag.scruff_tail_swing = 0.65;
+    // 6. Suspended pose with the music headphones attached to the head.
+    let (mut p_drag, _) = lift_frames().pop().expect("lifted pose");
     p_drag.music_intensity = 1.0;
     p_drag.music_phase = 1.1;
     p_drag.ear_fold = 0.30;
@@ -332,6 +330,143 @@ fn build_phase5_poses() -> Vec<(&'static str, CatPose, DeskTheme, Option<Color>)
     ]
 }
 
+/// Capture the normal idle state machine at the same cadence as the desktop overlay.
+fn sleep_frames() -> Vec<(CatPose, f64)> {
+    let mut physics = CatPhysics::default();
+    let cfg = PhysicsConfig::default();
+    let mut input = InputState::new();
+    input.last_mouse_move_time = 0.0;
+    let mut now = 0.0;
+    let mut frames = Vec::new();
+    while now < 84.0 {
+        let dt = physics.desired_frame_interval(&input, true, false, now);
+        if now >= 67.0 {
+            frames.push((physics.export_pose(&input, &cfg), dt));
+        }
+        now += dt;
+        physics.step(
+            dt as f32,
+            &input,
+            &cfg,
+            WindowBounds::default(),
+            (180, 160),
+            now,
+        );
+    }
+
+    frames
+}
+
+fn bounce_frames() -> Vec<(CatPose, f64)> {
+    let mut physics = CatPhysics::default();
+    let mut input = InputState::new();
+    let cfg = PhysicsConfig::default();
+    let mut frames = Vec::new();
+    let mut events = Vec::new();
+    for tick in 0..282 {
+        let now = tick as f64 / 60.0;
+        // One idle hop, then a single tap followed by a quick pair.
+        for (start, key, scan, vk) in [
+            (152, PhysicalKey::A, 0x1e, b'A'),
+            (207, PhysicalKey::J, 0x24, b'J'),
+            (225, PhysicalKey::A, 0x1e, b'A'),
+        ] {
+            if tick != start && tick != start + 8 {
+                continue;
+            }
+            let down = tick == start;
+            input.on_raw_key(
+                key,
+                1,
+                down,
+                scan,
+                vk.into(),
+                (now * 1000.0) as u32,
+                now,
+                &mut events,
+            );
+            if down {
+                physics.trigger_key_down(key, None, input.total_keystrokes_today, &cfg, now);
+            }
+        }
+        physics.step(
+            1.0 / 60.0,
+            &input,
+            &cfg,
+            WindowBounds::default(),
+            (180, 160),
+            now,
+        );
+        if tick % 2 == 0 {
+            frames.push((physics.export_pose(&input, &cfg), 1.0 / 30.0));
+        }
+    }
+    frames
+}
+
+fn lift_frames() -> Vec<(CatPose, f64)> {
+    let mut physics = CatPhysics::default();
+    let input = InputState::new();
+    let cfg = PhysicsConfig::default();
+    let mut frames = Vec::new();
+    let dt = 1.0 / 60.0;
+    for tick in 0..318 {
+        let held = !(199..238).contains(&tick);
+        let dx = match tick {
+            65..95 => 7.0,
+            95..128 => -7.0,
+            249..267 => 4.5,
+            _ => 0.0,
+        };
+        physics.set_dragging(held, dx, dx * -0.28);
+        physics.step(
+            dt,
+            &input,
+            &cfg,
+            WindowBounds::default(),
+            (178, 119),
+            f64::from(tick) / 60.0,
+        );
+        if tick >= 30 && tick % 2 == 0 {
+            frames.push((physics.export_pose(&input, &cfg), 1.0 / 30.0));
+        }
+    }
+    frames
+}
+
+fn render_animation(
+    renderer: &mut CatRenderer,
+    spec: &CatCharacterSpec,
+    out_dir: &std::path::Path,
+    name: &str,
+    frames: Vec<(CatPose, f64)>,
+    plays: u32,
+) {
+    let out = File::create(out_dir.join(format!("{name}.apng"))).expect("create animation");
+    let mut encoder = png::Encoder::new(BufWriter::new(out), 360, 320);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Default);
+    encoder
+        .set_animated(frames.len() as u32, plays)
+        .expect("animation frames");
+    let mut writer = encoder.write_header().expect("animation header");
+    let theme = DeskTheme::sakura_plum_gradient();
+    let bg = Some(Color::from_rgba8(245, 241, 232, 255));
+    let mut frame = Pixmap::new(360, 320).unwrap();
+    for (pose, dt) in frames {
+        renderer.render(&pose, spec, &theme, bg, &mut frame);
+        writer
+            .set_frame_delay((dt * 600.0).round() as u16, 600)
+            .expect("frame delay");
+        writer
+            .write_image_data(frame.data())
+            .expect("animation frame");
+    }
+    writer.finish().expect("finish animation");
+    save_pixmap_png(&frame, &out_dir.join(format!("{name}.png")));
+}
+
 fn main() {
     let spec = CatCharacterSpec::maru();
     let font_bytes = load_system_bold_font();
@@ -339,6 +474,39 @@ fn main() {
 
     let out_dir = PathBuf::from("preview_out");
     std::fs::create_dir_all(&out_dir).expect("create preview_out");
+    match std::env::args().nth(1).as_deref() {
+        Some("--lift") => {
+            return render_animation(
+                &mut renderer,
+                &spec,
+                &out_dir,
+                "maru_lift",
+                lift_frames(),
+                0,
+            );
+        }
+        Some("--sleep") => {
+            return render_animation(
+                &mut renderer,
+                &spec,
+                &out_dir,
+                "maru_sleep",
+                sleep_frames(),
+                1,
+            );
+        }
+        Some("--bounce") => {
+            return render_animation(
+                &mut renderer,
+                &spec,
+                &out_dir,
+                "maru_bounce",
+                bounce_frames(),
+                0,
+            );
+        }
+        _ => {}
+    }
 
     let scale = 2.0_f32; // 720x640 per panel
     let cell_w = (360.0 * scale) as u32;
