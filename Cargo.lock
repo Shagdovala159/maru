@@ -116,7 +116,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cat-app-win"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "cat-audio",
  "cat-character",
@@ -131,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "cat-audio"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "rtrb",
@@ -140,21 +140,21 @@ dependencies = [
 
 [[package]]
 name = "cat-character"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "cat-input-state"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "cat-rig",
 ]
 
 [[package]]
 name = "cat-physics"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "cat-character",
  "cat-input-state",
@@ -165,7 +165,7 @@ dependencies = [
 
 [[package]]
 name = "cat-platform-win"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "cat-audio",
  "cat-character",
@@ -181,7 +181,7 @@ dependencies = [
 
 [[package]]
 name = "cat-preview"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "cat-character",
  "cat-input-state",
@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "cat-renderer"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "cat-character",
  "cat-rig",
@@ -204,14 +204,14 @@ dependencies = [
 
 [[package]]
 name = "cat-rig"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "cat-ui-win"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "cat-audio",
  "cat-character",
