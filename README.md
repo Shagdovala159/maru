@@ -82,3 +82,11 @@ npm install
 npm run format
 npm run format:check
 ```
+
+---
+
+## Credits & License
+
+- Inspired by [KuroCat](https://github.com/chanke17/KuroCat) (Copyright (c) 2026 chanke17, MIT License) for its 2.5D rig coordinates, physics concepts, and procedural audio design.
+- Created for personal, non-commercial use.
+- Licensed under the [MIT License](LICENSE).
