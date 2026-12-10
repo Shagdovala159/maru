@@ -6,7 +6,7 @@
 > **Karakter Kucing**: **Maru** — 1 karakter kucing custom eksklusif (_Chonky Grey-Brown Mackerel Tabby_) yang didesain prosedural 2.5D langsung dari 4 foto asli Maru (tanpa sistem multi-skin / Dressing Room / SkinSwap).  
 > **Referensi Utama**:
 >
-> 1. Video referensi: [`Xiaozhi_-_Littleone_video_no_watermark.mp4`](file:///e:/cat-keyboard/Xiaozhi_-_Littleone_video_no_watermark.mp4) (720×1280, 13.54s)
+> 1. Video referensi: [`Xiaozhi_-_Littleone_video_no_watermark.mp4`](../assets/reference/video/Xiaozhi_-_Littleone_video_no_watermark.mp4) (720×1280, 13.54s)
 > 2. Repository sumber terbuka: [`KuroCat`](file:///e:/cat-keyboard/KuroCat) (v1.7.3 — macOS Swift, Windows Win32/GDI+ C++17, Shared Rig & Audio DSP)
 
 ---
