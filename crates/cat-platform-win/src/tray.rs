@@ -91,6 +91,7 @@ pub enum MenuCommand {
     ObsGreenScreen = 1072,
     ToggleObsHideDesktop = 1073,
     ToggleStartWithWindows = 1074,
+    AudioSwitchPiano = 1075,
     Quit = 1099,
 }
 
@@ -155,6 +156,7 @@ impl MenuCommand {
             1072 => Some(Self::ObsGreenScreen),
             1073 => Some(Self::ToggleObsHideDesktop),
             1074 => Some(Self::ToggleStartWithWindows),
+            1075 => Some(Self::AudioSwitchPiano),
             1099 => Some(Self::Quit),
             _ => None,
         }
@@ -679,6 +681,12 @@ pub fn show_context_menu(
                 MenuCommand::AudioSwitchMahjong,
                 "Switch Sound: Mahjong",
                 cfg.audio.switch_profile == SwitchProfile::Mahjong,
+            );
+            append_item(
+                audio_menu,
+                MenuCommand::AudioSwitchPiano,
+                "Switch Sound: Piano",
+                cfg.audio.switch_profile == SwitchProfile::Piano,
             );
             append_sep(audio_menu);
             append_item(

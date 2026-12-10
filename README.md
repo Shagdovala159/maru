@@ -6,7 +6,7 @@ A lightweight (~2.5 MB binary, ~8.5 MB idle RAM) native Rust 2.5D desktop cat co
 
 - **Hardware-level input mirroring**: True NKRO 4-limb typing (paws, 3rd-key hind paw, 4th-key tail), 2D sliding mouse with split L/R clicks and scroll-following paw, pen tablet with ink trail, and XInput/HID gamepads.
 - **Expressive behavior**: Relaxed squinted eyes that widen into boba eyes while hunting, petting with hearts, idle yawn & sleep, scruff drag, auto headphones on music playback, and automatic eye-shield + mute in password fields.
-- **Procedural audio**: 48 kHz synthesized mechanical switches (`Linear`, `Tactile`, `Clicky`, `Mahjong`), mouse click, scroll detent tick, and purring — releases the audio device automatically when idle.
+- **Procedural audio**: 48 kHz synthesized keyboard switches (`Linear`, `Tactile`, `Clicky`, `Mahjong`, `Piano`), mouse click, scroll detent tick, and purring — releases the audio device automatically when idle.
 - **Maru Studio**: On-demand settings and live peripheral recolor window (0 MB overhead when closed), defaulting to **Sakura Plum Gradient** with 5 additional presets and true Left-Handed desk layout.
 - **Streaming ready**: OBS Transparent (WGC + optional Hide on Desktop) and dedicated non-layered OBS Green Screen (`#00FF00`) window modes.
 

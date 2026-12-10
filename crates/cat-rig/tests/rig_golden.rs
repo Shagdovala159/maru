@@ -143,4 +143,22 @@ fn jaw_polygon_and_mousepad_bounds_are_valid() {
         DeskHandedness::RightHanded.mouse_slide_target(0.0, 1.0, Vec2::new(5000.0, -5000.0));
     assert!(slide.x.abs() <= 16.0);
     assert!(slide.y.abs() <= 10.0);
+
+    for &key in PhysicalKey::ALL {
+        assert!(key.piano_note_index() < 12);
+    }
+    let home_row = [
+        PhysicalKey::A,
+        PhysicalKey::S,
+        PhysicalKey::D,
+        PhysicalKey::F,
+        PhysicalKey::G,
+        PhysicalKey::H,
+        PhysicalKey::J,
+        PhysicalKey::K,
+        PhysicalKey::L,
+    ];
+    for pair in home_row.windows(2) {
+        assert!(pair[0].piano_note_index() < pair[1].piano_note_index());
+    }
 }

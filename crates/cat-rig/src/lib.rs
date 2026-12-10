@@ -722,6 +722,33 @@ impl PhysicalKey {
                 | Self::CapsLock
         )
     }
+
+    /// Maps each physical key left-to-right onto a 12-note C-major pentatonic index (`0..=11`)
+    /// for harmonious musical typing in `SwitchProfile::Piano` mode.
+    pub const fn piano_note_index(self) -> usize {
+        match self.visual_key() {
+            // Warm bass anchors for Space and left modifiers
+            Self::Space | Self::Escape | Self::LeftControl | Self::LeftShift | Self::Z => 0,
+            Self::K1 | Self::Tab | Self::CapsLock | Self::A | Self::X | Self::Backspace => 1,
+            Self::K2 | Self::Q | Self::S | Self::C | Self::LeftOption | Self::LeftCommand => 2,
+            Self::K3 | Self::W | Self::D | Self::V | Self::Enter => 3,
+            Self::K4
+            | Self::E
+            | Self::F
+            | Self::B
+            | Self::RightShift
+            | Self::RightOption
+            | Self::RightCommand => 4,
+            Self::K5 | Self::R | Self::G | Self::N | Self::ArrowLeft => 5,
+            Self::K6 | Self::T | Self::H | Self::M | Self::ArrowDown => 6,
+            Self::K7 | Self::Y | Self::J | Self::Comma | Self::ArrowRight => 7,
+            Self::K8 | Self::U | Self::K | Self::Period | Self::ArrowUp => 8,
+            Self::K9 | Self::I | Self::L | Self::Slash | Self::Backslash => 9,
+            Self::K0 | Self::O | Self::Semicolon | Self::LeftBracket | Self::Equal => 10,
+            Self::Minus | Self::P | Self::Quote | Self::RightBracket => 11,
+            _ => 5,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

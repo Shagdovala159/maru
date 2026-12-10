@@ -170,7 +170,8 @@ impl OverlayDelegate for LiveMaruApp {
                     };
                     self.physics
                         .trigger_key_down(key, label.as_deref(), today, &pcfg, now);
-                    self.audio.key_down(key.is_wide_stabilizer());
+                    self.audio
+                        .key_down_pitched(key.is_wide_stabilizer(), Some(key.piano_note_index()));
                 }
                 InputEvent::KeyUp { key, silent, .. } => {
                     // Red-Line #8 & #9: suppress sounds on silent recovery or password focus.

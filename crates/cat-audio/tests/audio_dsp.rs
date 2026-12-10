@@ -1,8 +1,9 @@
 use cat_audio::{
     AudioCommand, AudioMixer, IDLE_RELEASE_SECS, KEY_VARIANTS, LifecycleAction, MAX_VOICES,
-    OPEN_RETRY_BACKOFF_SECS, PurrMode, PurrSynth, SAMPLE_RATE, STREAM_ERROR_BACKOFF_SECS,
-    SoundBank, StreamLifecycle, StreamPhase, SwitchProfile, purr_target_level, synthesize_key,
-    synthesize_mouse_click, synthesize_scroll_tick, volume_gain,
+    OPEN_RETRY_BACKOFF_SECS, PIANO_NOTE_COUNT, PIANO_SCALE_HZ, PurrMode, PurrSynth, SAMPLE_RATE,
+    STREAM_ERROR_BACKOFF_SECS, SoundBank, StreamLifecycle, StreamPhase, SwitchProfile,
+    purr_target_level, synthesize_key, synthesize_mouse_click, synthesize_piano_note,
+    synthesize_scroll_tick, volume_gain,
 };
 use rtrb::RingBuffer;
 use std::collections::HashSet;
@@ -15,6 +16,7 @@ fn all_switch_profiles_finite_bounded_and_wide_longer() {
         SwitchProfile::Tactile,
         SwitchProfile::Clicky,
         SwitchProfile::Mahjong,
+        SwitchProfile::Piano,
     ] {
         for down in [true, false] {
             let ceiling = if down { 0.365 } else { 0.185 };
@@ -55,6 +57,57 @@ fn all_switch_profiles_finite_bounded_and_wide_longer() {
             .samples
             .is_empty()
     );
+}
+
+#[test]
+fn piano_profile_synthesizes_scale_and_releases_note_bank() {
+    assert_eq!(SwitchProfile::from_u8(5), SwitchProfile::Piano);
+    assert!(SwitchProfile::ALL.contains(&SwitchProfile::Piano));
+
+    let mut bank = SoundBank::new();
+    assert!(bank.pick_piano_note(0).is_none());
+
+    bank.set_profile(SwitchProfile::Piano);
+    let mut zero_crossings = Vec::with_capacity(PIANO_NOTE_COUNT);
+    for idx in 0..PIANO_NOTE_COUNT {
+        let clip = bank
+            .pick_piano_note(idx)
+            .expect("piano note clip must exist");
+        assert!(clip.samples.len() >= (0.33 * SAMPLE_RATE as f32) as usize);
+        let peak = clip.samples.iter().fold(0.0_f32, |m, &s| {
+            assert!(s.is_finite());
+            m.max(s.abs())
+        });
+        assert!(
+            peak > 0.15 && peak <= 0.365,
+            "piano note {idx} peak out of range: {peak}"
+        );
+        let tail = clip.samples.last().copied().unwrap_or(1.0).abs();
+        assert!(tail < 0.01, "piano note {idx} tail did not fade: {tail}");
+
+        // Estimate pitch trend via positive-going zero crossings during steady sustain (40..160 ms).
+        let start = (0.040 * SAMPLE_RATE as f32) as usize;
+        let end = (0.160 * SAMPLE_RATE as f32) as usize;
+        let crossings = clip.samples[start..end]
+            .windows(2)
+            .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
+            .count();
+        zero_crossings.push(crossings);
+    }
+
+    // Highest note (D6) must have substantially higher zero-crossing rate than lowest (C4).
+    assert!(
+        zero_crossings[PIANO_NOTE_COUNT - 1] > zero_crossings[0] * 3,
+        "expected rising pitch across pentatonic scale: {zero_crossings:?}"
+    );
+
+    // Direct synthesis helper respects scale frequencies and soft fade.
+    let direct = synthesize_piano_note(PIANO_SCALE_HZ[5], false, 1);
+    assert!(!direct.samples.is_empty());
+
+    // Switching away releases the 12-note piano bank.
+    bank.set_profile(SwitchProfile::Linear);
+    assert!(bank.pick_piano_note(0).is_none());
 }
 
 #[test]

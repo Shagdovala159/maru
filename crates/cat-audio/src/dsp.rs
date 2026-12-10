@@ -18,10 +18,27 @@ pub const KEY_VARIANTS: usize = 6;
 pub const MOUSE_VARIANTS: usize = 4;
 /// Number of pre-rendered randomized variants per `up/down` scroll wheel detent clip.
 pub const SCROLL_VARIANTS: usize = 4;
+/// Number of pre-rendered pentatonic piano notes spanning 2+ octaves (C4..D6).
+pub const PIANO_NOTE_COUNT: usize = 12;
+/// C-major pentatonic scale frequencies (Hz) for zero-dissonance musical typing (`C4..D6`).
+pub const PIANO_SCALE_HZ: [f32; PIANO_NOTE_COUNT] = [
+    261.63,  // C4
+    293.66,  // D4
+    329.63,  // E4
+    392.00,  // G4
+    440.00,  // A4
+    523.25,  // C5
+    587.33,  // D5
+    659.25,  // E5
+    783.99,  // G5
+    880.00,  // A5
+    1046.50, // C6
+    1174.66, // D6
+];
 /// Minimum spacing (22 ms) between scroll detent ticks so free-spinning wheels stay gentle.
 pub const SCROLL_RATE_LIMIT_SECS: f64 = 0.022;
 
-/// Persisted mechanical switch audio profile (exact KuroCat parity).
+/// Persisted keyboard switch audio profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum SwitchProfile {
@@ -31,15 +48,17 @@ pub enum SwitchProfile {
     Tactile = 2,
     Clicky = 3,
     Mahjong = 4,
+    Piano = 5,
 }
 
 impl SwitchProfile {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Off,
         Self::Linear,
         Self::Tactile,
         Self::Clicky,
         Self::Mahjong,
+        Self::Piano,
     ];
 
     #[inline]
@@ -49,6 +68,7 @@ impl SwitchProfile {
             2 => Self::Tactile,
             3 => Self::Clicky,
             4 => Self::Mahjong,
+            5 => Self::Piano,
             _ => Self::Off,
         }
     }
@@ -61,6 +81,7 @@ impl SwitchProfile {
             Self::Tactile => "Tactile (Brown)",
             Self::Clicky => "Clicky (Blue)",
             Self::Mahjong => "Mahjong (PBT/POM)",
+            Self::Piano => "Piano (Acoustic)",
         }
     }
 }
@@ -296,13 +317,142 @@ fn apply_ceiling_and_fade(samples: &mut [f32], base_gain: f32, ceiling: f32, fad
     }
 }
 
-/// Synthesizes one mechanical key press (`down = true`) or release (`down = false`) clip using
-/// damped modal cavity resonators and ceiling-only gain (exact KuroCat `KeySound.hpp` recipe).
+/// Synthesizes a warm procedural acoustic/felt piano note at `freq_hz` (48 kHz) using
+/// stiff-string inharmonicity, unison string detuning, 1/7th hammer-node partial shaping,
+/// and a soft soundboard/felt hammer transient.
+pub fn synthesize_piano_note(freq_hz: f32, wide: bool, seed: u32) -> Clip {
+    let freq = freq_hz.clamp(110.0, 2_400.0);
+    let rng_seed = seed
+        .wrapping_mul(29)
+        .wrapping_add(if wide { 0x5049_0002 } else { 0x5049_0001 });
+    let mut rng = Rng::new(rng_seed);
+
+    let level = 1.0 + 0.04 * rng.bipolar();
+    let duration = if wide { 0.42 } else { 0.34 };
+    let mut samples = vec![0.0_f32; (duration * SAMPLE_RATE as f32) as usize];
+
+    // Real steel piano strings have subtle stiffness inharmonicity B that rises in the treble.
+    let b_coeff = 0.00022 + ((freq - 260.0) / 1000.0).clamp(0.0, 1.0) * 0.00025;
+    let decay_scale = (440.0 / freq).powf(0.32).clamp(0.68, 1.32) * if wide { 1.12 } else { 1.0 };
+
+    // Slight organic micro-detune per render seed (~±0.5 cent).
+    let base_freq = freq * (1.0 + 0.0003 * rng.bipolar());
+
+    let mut modes = Vec::with_capacity(12);
+
+    // Partial 1 (fundamental): unison pair (~±1 cent beating) + two-stage prompt/aftersound decay.
+    let f1 = base_freq * (1.0 + b_coeff).sqrt();
+    modes.push(Mode {
+        at: 0.0,
+        freq: f1 * 0.99945,
+        amp: 0.56,
+        tau: 0.24 * decay_scale,
+        attack: 0.0014,
+    });
+    modes.push(Mode {
+        at: 0.0,
+        freq: f1 * 1.00055,
+        amp: 0.44,
+        tau: 0.16 * decay_scale,
+        attack: 0.0014,
+    });
+
+    // Partial 2 (octave): subtle unison pair for singing warmth.
+    let f2 = 2.0 * base_freq * (1.0 + 4.0 * b_coeff).sqrt();
+    if f2 < 16_000.0 {
+        let rolloff2 = (520.0 / f2).min(1.0).powf(0.35);
+        modes.push(Mode {
+            at: 0.0,
+            freq: f2 * 0.9996,
+            amp: 0.34 * rolloff2,
+            tau: 0.145 * decay_scale,
+            attack: 0.0011,
+        });
+        modes.push(Mode {
+            at: 0.0,
+            freq: f2 * 1.0007,
+            amp: 0.13 * rolloff2,
+            tau: 0.085 * decay_scale,
+            attack: 0.0011,
+        });
+    }
+
+    // Upper partials 3..=8 with natural 1/7th hammer-position suppression on partial 7.
+    let upper_partials: [(u32, f32, f32, f32); 6] = [
+        (3, 0.22, 0.095, 0.0010),
+        (4, 0.11, 0.058, 0.0009),
+        (5, 0.058, 0.036, 0.0008),
+        (6, 0.028, 0.022, 0.0007),
+        (7, 0.006, 0.012, 0.0007),
+        (8, 0.014, 0.011, 0.0006),
+    ];
+    for (n, amp, tau, attack) in upper_partials {
+        let nf = n as f32;
+        let f_n = nf * base_freq * (1.0 + b_coeff * nf * nf).sqrt();
+        if f_n >= 16_000.0 {
+            break;
+        }
+        let rolloff = (520.0 / f_n).min(1.0).powf(0.45);
+        modes.push(Mode {
+            at: 0.0,
+            freq: f_n,
+            amp: amp * rolloff,
+            tau: tau * decay_scale,
+            attack,
+        });
+    }
+
+    // Wooden soundboard knock beneath the string strike.
+    modes.push(Mode {
+        at: 0.0,
+        freq: 148.0 * (1.0 + 0.03 * rng.bipolar()),
+        amp: 0.085,
+        tau: 0.012,
+        attack: 0.0004,
+    });
+
+    for m in modes {
+        add_mode(&mut samples, m);
+    }
+
+    // Soft felt hammer strike transient.
+    add_impact(
+        &mut samples,
+        Impact {
+            at: 0.0,
+            amp: 0.042,
+            low_hz: 1300.0,
+            high_hz: 150.0,
+            tau: 0.0022,
+        },
+        &mut rng,
+    );
+
+    let fade = if wide {
+        (SAMPLE_RATE / 25) as usize // ~40 ms smooth tail fade
+    } else {
+        (SAMPLE_RATE / 31) as usize // ~32 ms smooth tail fade
+    };
+    apply_ceiling_and_fade(&mut samples, 0.95 * level, 0.36, fade);
+
+    Clip { samples }
+}
+
+/// Synthesizes one keyboard press (`down = true`) or release (`down = false`) clip using
+/// damped modal cavity resonators and ceiling-only gain (or acoustic piano synthesis for `Piano`).
 pub fn synthesize_key(profile: SwitchProfile, down: bool, wide: bool, seed: u32) -> Clip {
     if profile == SwitchProfile::Off {
         return Clip {
             samples: Vec::new(),
         };
+    }
+
+    if profile == SwitchProfile::Piano && down {
+        // Normal keys pick upper-mid pentatonic (C5..C6); wide keys pick warm bass octave (C4..C5).
+        let base_idx = if wide { 0 } else { 5 };
+        let offset = (seed.saturating_sub(1) as usize) % 6;
+        let freq = PIANO_SCALE_HZ[(base_idx + offset) % PIANO_NOTE_COUNT];
+        return synthesize_piano_note(freq, wide, seed);
     }
 
     let rng_seed = seed
@@ -319,7 +469,10 @@ pub fn synthesize_key(profile: SwitchProfile, down: bool, wide: bool, seed: u32)
     };
     let pitch = (1.0 + pitch_jitter * rng.bipolar()) * if wide { 0.88 } else { 1.0 };
     let level = (1.0 + 0.06 * rng.bipolar()) * if wide { 0.95 } else { 1.0 };
-    let duration = if down {
+    let duration = if profile == SwitchProfile::Piano {
+        // Soft piano key felt-damper release (`down == false`).
+        if wide { 0.055 } else { 0.045 }
+    } else if down {
         if wide { 0.085 } else { 0.075 }
     } else if wide {
         0.065
@@ -544,6 +697,30 @@ pub fn synthesize_key(profile: SwitchProfile, down: bool, wide: bool, seed: u32)
                 tau: 0.0003,
             });
         }
+        SwitchProfile::Piano => {
+            // Soft upright-piano key-return felt damper cushion (`down == false` only).
+            modes.push(Mode {
+                at: 0.000,
+                freq: 155.0 * f_scale,
+                amp: 0.058,
+                tau: 0.008,
+                attack: 0.00050,
+            });
+            modes.push(Mode {
+                at: 0.000,
+                freq: 380.0 * f_scale,
+                amp: 0.028,
+                tau: 0.004,
+                attack: 0.00040,
+            });
+            impacts.push(Impact {
+                at: 0.000,
+                amp: 0.016,
+                low_hz: 850.0 * pitch,
+                high_hz: 120.0,
+                tau: 0.0014,
+            });
+        }
         SwitchProfile::Off => {}
     }
 
@@ -682,6 +859,8 @@ pub struct SoundBank {
     built_keys: bool,
     key_clips: [Option<Arc<Clip>>; 4 * KEY_VARIANTS],
     last_key_variants: [Option<usize>; 4],
+    /// Pre-rendered 12-note C-major pentatonic piano bank (allocated only while `SwitchProfile::Piano` is active).
+    piano_notes: Option<[Arc<Clip>; PIANO_NOTE_COUNT]>,
     mouse_clips: Option<[Arc<Clip>; 2 * MOUSE_VARIANTS]>,
     last_mouse_variants: [Option<usize>; 2],
     scroll_clips: Option<[Arc<Clip>; 2 * SCROLL_VARIANTS]>,
@@ -702,6 +881,7 @@ impl SoundBank {
             built_keys: false,
             key_clips: std::array::from_fn(|_| None),
             last_key_variants: [None; 4],
+            piano_notes: None,
             mouse_clips: None,
             last_mouse_variants: [None; 2],
             scroll_clips: None,
@@ -714,7 +894,8 @@ impl SoundBank {
         self.profile
     }
 
-    /// Rebuilds the 24 switch variants only when `profile` changes.
+    /// Rebuilds the 24 switch variants (and the 12-note piano bank when `Piano` is active)
+    /// only when `profile` changes.
     pub fn set_profile(&mut self, profile: SwitchProfile) {
         if profile == self.profile && self.built_keys {
             return;
@@ -738,6 +919,31 @@ impl SoundBank {
                 };
             }
         }
+        self.piano_notes = if profile == SwitchProfile::Piano {
+            Some(std::array::from_fn(|idx| {
+                let wide_bass = idx < 5;
+                Arc::new(synthesize_piano_note(
+                    PIANO_SCALE_HZ[idx],
+                    wide_bass,
+                    (idx + 1) as u32,
+                ))
+            }))
+        } else {
+            None
+        };
+    }
+
+    /// Returns the pre-rendered pentatonic piano clip for `note_index` when `SwitchProfile::Piano` is active.
+    pub fn pick_piano_note(&mut self, note_index: usize) -> Option<Arc<Clip>> {
+        if self.profile != SwitchProfile::Piano {
+            return None;
+        }
+        if !self.built_keys {
+            self.set_profile(self.profile);
+        }
+        self.piano_notes
+            .as_ref()
+            .map(|notes| Arc::clone(&notes[note_index % PIANO_NOTE_COUNT]))
     }
 
     fn next_non_repeating(counter: &mut u32, last: &mut Option<usize>, count: usize) -> usize {

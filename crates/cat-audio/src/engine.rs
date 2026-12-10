@@ -135,20 +135,25 @@ impl AudioEngine {
         }
     }
 
-    /// Plays a mechanical key-down sound if enabled.
+    /// Plays a keyboard press sound if enabled.
     pub fn key_down(&mut self, wide: bool) {
-        self.play_key(true, wide);
+        self.play_key(true, wide, None);
     }
 
-    /// Plays a mechanical key-up sound unless `silent == true` (Red-Line #8 stuck-key safety).
+    /// Plays a keyboard press sound, using a keyboard-mapped pentatonic note when `SwitchProfile::Piano` is active.
+    pub fn key_down_pitched(&mut self, wide: bool, note_index: Option<usize>) {
+        self.play_key(true, wide, note_index);
+    }
+
+    /// Plays a keyboard release sound unless `silent == true` (Red-Line #8 stuck-key safety).
     pub fn key_up(&mut self, wide: bool, silent: bool) {
         if silent {
             return;
         }
-        self.play_key(false, wide);
+        self.play_key(false, wide, None);
     }
 
-    fn play_key(&mut self, down: bool, wide: bool) {
+    fn play_key(&mut self, down: bool, wide: bool, note_index: Option<usize>) {
         if self.cfg.switch_profile == SwitchProfile::Off {
             return;
         }
@@ -156,7 +161,15 @@ impl AudioEngine {
         if gain <= 0.0 {
             return;
         }
-        let Some(clip) = self.bank.pick_key(down, wide) else {
+        let clip = if down
+            && self.cfg.switch_profile == SwitchProfile::Piano
+            && let Some(idx) = note_index
+        {
+            self.bank.pick_piano_note(idx)
+        } else {
+            self.bank.pick_key(down, wide)
+        };
+        let Some(clip) = clip else {
             return;
         };
         if self
@@ -270,12 +283,26 @@ impl AudioEngine {
             .push(AudioCommand::SetPurr { target: 0.0, gain });
     }
 
-    /// Plays a sample-accurate key-down + 90 ms delayed key-up preview in Settings.
+    /// Plays a sample-accurate key preview in Settings (key-down + 90 ms key-up, or a gentle
+    /// C5–E5–G5 arpeggio when `SwitchProfile::Piano` is active).
     pub fn preview_switch(&mut self) {
         if self.cfg.switch_profile == SwitchProfile::Off {
             return;
         }
         let gain = volume_gain(self.cfg.key_volume.max(35));
+        if self.cfg.switch_profile == SwitchProfile::Piano {
+            for (note_idx, delay_ms) in [(5usize, 0u32), (7, 85), (8, 170)] {
+                if let Some(clip) = self.bank.pick_piano_note(note_idx) {
+                    let _ = self.producer.push(AudioCommand::TriggerClip {
+                        clip,
+                        gain,
+                        delay_ms,
+                    });
+                }
+            }
+            self.wake_audio();
+            return;
+        }
         let Some(down_clip) = self.bank.pick_key(true, false) else {
             return;
         };

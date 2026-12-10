@@ -870,6 +870,7 @@ impl HostState {
             MenuCommand::AudioSwitchTactile => self.set_switch_profile(SwitchProfile::Tactile),
             MenuCommand::AudioSwitchClicky => self.set_switch_profile(SwitchProfile::Clicky),
             MenuCommand::AudioSwitchMahjong => self.set_switch_profile(SwitchProfile::Mahjong),
+            MenuCommand::AudioSwitchPiano => self.set_switch_profile(SwitchProfile::Piano),
             MenuCommand::AudioToggleMouseClick => {
                 self.cfg.audio.mouse_click_sound = !self.cfg.audio.mouse_click_sound;
                 self.cfg.save();

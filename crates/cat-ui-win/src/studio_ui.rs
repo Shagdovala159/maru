@@ -1004,7 +1004,7 @@ impl StudioState {
     }
 
     fn show_audio_tab(&mut self, ui: &mut Ui, cfg: &mut AppConfig, actions: &mut StudioActions) {
-        section_heading(ui, "Mechanical Keyboard Switch Sound");
+        section_heading(ui, "Keyboard Switch Sound");
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             for profile in SwitchProfile::ALL {
