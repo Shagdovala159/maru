@@ -1,0 +1,63 @@
+{
+  "players": [
+    {
+      "name": "Apple Music",
+      "macos": ["com.apple.Music"],
+      "windows": ["AppleMusic.exe", "iTunes.exe"]
+    },
+    { "name": "Spotify", "macos": ["com.spotify.client"], "windows": ["Spotify.exe"] },
+    {
+      "name": "NetEase Cloud Music",
+      "macos": ["com.netease.163music"],
+      "windows": ["cloudmusic.exe"]
+    },
+    { "name": "QQ Music", "macos": ["com.tencent.QQMusicMac"], "windows": ["QQMusic.exe"] },
+    { "name": "Soda Music", "macos": ["com.soda.music"], "windows": [] },
+    { "name": "KuGou", "macos": [], "windows": ["KuGou.exe"] },
+    { "name": "KuWo", "macos": [], "windows": ["KwMusic.exe"] },
+    {
+      "name": "YouTube Music",
+      "macos": ["com.github.th-ch.youtube-music"],
+      "windows": ["YouTube Music.exe"]
+    },
+    { "name": "TIDAL", "macos": ["com.tidal.desktop"], "windows": ["TIDAL.exe"] },
+    { "name": "Deezer", "macos": ["com.deezer.deezer-desktop"], "windows": ["Deezer.exe"] },
+    { "name": "Qobuz", "macos": ["com.qobuz.QobuzDesktop"], "windows": ["Qobuz.exe"] },
+    { "name": "Amazon Music", "macos": ["com.amazon.music"], "windows": ["Amazon Music.exe"] },
+    {
+      "name": "LX Music",
+      "macos": ["cn.toside.music.desktop"],
+      "windows": ["lx-music-desktop.exe"]
+    },
+    {
+      "name": "YesPlayMusic",
+      "macos": ["com.electron.yesplaymusic"],
+      "windows": ["YesPlayMusic.exe"]
+    },
+    { "name": "SPlayer", "macos": [], "windows": ["SPlayer.exe"] },
+    { "name": "MusicFree", "macos": [], "windows": ["MusicFree.exe"] },
+    { "name": "Listen1", "macos": ["com.listen1.listen1"], "windows": ["Listen1.exe"] },
+    { "name": "Cider", "macos": [], "windows": ["Cider.exe"] },
+    { "name": "Feishin", "macos": [], "windows": ["Feishin.exe"] },
+    { "name": "Roon", "macos": ["com.roon.Roon"], "windows": ["Roon.exe"] },
+    { "name": "foobar2000", "macos": ["com.foobar2000.mac"], "windows": ["foobar2000.exe"] },
+    { "name": "AIMP", "macos": [], "windows": ["AIMP.exe"] },
+    { "name": "MusicBee", "macos": [], "windows": ["MusicBee.exe"] },
+    { "name": "Winamp", "macos": [], "windows": ["winamp.exe"] },
+    { "name": "Dopamine", "macos": [], "windows": ["Dopamine.exe"] },
+    { "name": "MediaMonkey", "macos": [], "windows": ["MediaMonkey.exe", "MediaMonkeyEngine.exe"] },
+    { "name": "Strawberry", "macos": [], "windows": ["strawberry.exe"] },
+    {
+      "name": "Clementine",
+      "macos": ["org.clementine-player.clementine"],
+      "windows": ["clementine.exe"]
+    },
+    { "name": "Audacious", "macos": [], "windows": ["audacious.exe"] },
+    { "name": "VOX", "macos": ["com.coppertino.Vox"], "windows": [] },
+    { "name": "Swinsian", "macos": ["com.swinsian.Swinsian"], "windows": [] },
+    { "name": "IINA", "macos": ["com.colliderli.iina"], "windows": [] },
+    { "name": "VLC", "macos": ["org.videolan.vlc"], "windows": ["vlc.exe"] },
+    { "name": "PotPlayer", "macos": [], "windows": ["PotPlayerMini64.exe", "PotPlayerMini.exe"] },
+    { "name": "mpv", "macos": [], "windows": ["mpv.exe"] }
+  ]
+}

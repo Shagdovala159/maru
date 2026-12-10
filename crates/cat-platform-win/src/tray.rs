@@ -1,10 +1,11 @@
 //! Native Win32 System Tray (`Shell_NotifyIconW`), procedural 32x32 Maru icon,
 //! and right-click context menu hosted on a dedicated `menu_owner_hwnd`.
 
-use crate::config::AppConfig;
+use crate::autostart;
+use crate::config::{AppConfig, ObsCaptureMode};
 use cat_audio::{PurrMode, SwitchProfile};
 use cat_character::DeskTheme;
-use cat_rig::DeskHandedness;
+use cat_rig::{DeskHandedness, GamepadMode, TabletMode};
 use std::ffi::c_void;
 use tiny_skia::{
     Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform,
@@ -74,6 +75,21 @@ pub enum MenuCommand {
     AudioPurrOff = 1057,
     AudioPurrPetOrSleep = 1058,
     AudioPurrAmbient = 1059,
+    TogglePasswordPrivacy = 1060,
+    ToggleAutoHeadphones = 1061,
+    TabletAuto = 1062,
+    TabletOn = 1063,
+    TabletOff = 1064,
+    GamepadAuto = 1065,
+    GamepadXbox = 1066,
+    GamepadPlayStation = 1067,
+    GamepadSwitchPro = 1068,
+    GamepadOff = 1069,
+    ObsOff = 1070,
+    ObsTransparent = 1071,
+    ObsGreenScreen = 1072,
+    ToggleObsHideDesktop = 1073,
+    ToggleStartWithWindows = 1074,
     Quit = 1099,
 }
 
@@ -122,6 +138,21 @@ impl MenuCommand {
             1057 => Some(Self::AudioPurrOff),
             1058 => Some(Self::AudioPurrPetOrSleep),
             1059 => Some(Self::AudioPurrAmbient),
+            1060 => Some(Self::TogglePasswordPrivacy),
+            1061 => Some(Self::ToggleAutoHeadphones),
+            1062 => Some(Self::TabletAuto),
+            1063 => Some(Self::TabletOn),
+            1064 => Some(Self::TabletOff),
+            1065 => Some(Self::GamepadAuto),
+            1066 => Some(Self::GamepadXbox),
+            1067 => Some(Self::GamepadPlayStation),
+            1068 => Some(Self::GamepadSwitchPro),
+            1069 => Some(Self::GamepadOff),
+            1070 => Some(Self::ObsOff),
+            1071 => Some(Self::ObsTransparent),
+            1072 => Some(Self::ObsGreenScreen),
+            1073 => Some(Self::ToggleObsHideDesktop),
+            1074 => Some(Self::ToggleStartWithWindows),
             1099 => Some(Self::Quit),
             _ => None,
         }
@@ -688,6 +719,110 @@ pub fn show_context_menu(
             );
         }
 
+        // Peripherals & Privacy submenu (Phase 5)
+        if let Ok(periph_menu) = CreatePopupMenu() {
+            append_item(
+                periph_menu,
+                MenuCommand::TogglePasswordPrivacy,
+                "Password Privacy Guard (Shield Eyes)",
+                cfg.password_privacy,
+            );
+            append_item(
+                periph_menu,
+                MenuCommand::ToggleAutoHeadphones,
+                "Auto Headphones on Music",
+                cfg.auto_headphones_on_music,
+            );
+            append_sep(periph_menu);
+            append_item(
+                periph_menu,
+                MenuCommand::TabletAuto,
+                "Pen Tablet: Auto",
+                cfg.tablet_mode == TabletMode::Auto,
+            );
+            append_item(
+                periph_menu,
+                MenuCommand::TabletOn,
+                "Pen Tablet: Always On",
+                cfg.tablet_mode == TabletMode::AlwaysOn,
+            );
+            append_item(
+                periph_menu,
+                MenuCommand::TabletOff,
+                "Pen Tablet: Off",
+                cfg.tablet_mode == TabletMode::Off,
+            );
+            append_sep(periph_menu);
+            append_item(
+                periph_menu,
+                MenuCommand::GamepadAuto,
+                "Gamepad: Auto",
+                cfg.gamepad_mode == GamepadMode::Auto,
+            );
+            append_item(
+                periph_menu,
+                MenuCommand::GamepadXbox,
+                "Gamepad: Xbox",
+                cfg.gamepad_mode == GamepadMode::Xbox,
+            );
+            append_item(
+                periph_menu,
+                MenuCommand::GamepadPlayStation,
+                "Gamepad: PlayStation",
+                cfg.gamepad_mode == GamepadMode::PlayStation,
+            );
+            append_item(
+                periph_menu,
+                MenuCommand::GamepadSwitchPro,
+                "Gamepad: Switch Pro",
+                cfg.gamepad_mode == GamepadMode::SwitchPro,
+            );
+            append_item(
+                periph_menu,
+                MenuCommand::GamepadOff,
+                "Gamepad: Off",
+                cfg.gamepad_mode == GamepadMode::Off,
+            );
+            let label = wide_null("Privacy & Peripherals");
+            let _ = AppendMenuW(
+                menu,
+                MF_POPUP,
+                periph_menu.0 as usize,
+                PCWSTR(label.as_ptr()),
+            );
+        }
+
+        // Streaming (OBS) submenu (Phase 5)
+        if let Ok(obs_menu) = CreatePopupMenu() {
+            append_item(
+                obs_menu,
+                MenuCommand::ObsOff,
+                "Normal Desktop Overlay",
+                cfg.obs_capture_mode == ObsCaptureMode::Off,
+            );
+            append_item(
+                obs_menu,
+                MenuCommand::ObsTransparent,
+                "OBS Transparent (WGC)",
+                cfg.obs_capture_mode == ObsCaptureMode::Transparent,
+            );
+            append_item(
+                obs_menu,
+                MenuCommand::ObsGreenScreen,
+                "OBS Green Screen (#00FF00)",
+                cfg.obs_capture_mode == ObsCaptureMode::GreenScreen,
+            );
+            append_sep(obs_menu);
+            append_item(
+                obs_menu,
+                MenuCommand::ToggleObsHideDesktop,
+                "Hide on Desktop (OBS Transparent)",
+                cfg.obs_hide_desktop,
+            );
+            let label = wide_null("Streaming (OBS)");
+            let _ = AppendMenuW(menu, MF_POPUP, obs_menu.0 as usize, PCWSTR(label.as_ptr()));
+        }
+
         // Desk Theme submenu
         if let Ok(theme_menu) = CreatePopupMenu() {
             let cur = cfg.theme.name.as_str();
@@ -772,6 +907,12 @@ pub fn show_context_menu(
             );
         }
 
+        append_item(
+            menu,
+            MenuCommand::ToggleStartWithWindows,
+            "Start with Windows",
+            autostart::is_autostart_enabled(),
+        );
         append_item(menu, MenuCommand::ResetPosition, "Reset Position", false);
         if !is_elevated {
             append_sep(menu);

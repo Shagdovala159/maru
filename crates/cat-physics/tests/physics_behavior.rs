@@ -2,7 +2,10 @@ use cat_character::DeskTheme;
 use cat_input_state::{InputState, MouseButton};
 use cat_physics::{CatPhysics, PhysicsConfig, RenderedPoseKey, Spring1D, WindowBounds};
 use cat_renderer::ParticleKind;
-use cat_rig::{DeskHandedness, PhysicalKey, Vec2};
+use cat_rig::{
+    DeskHandedness, GamepadInput, GamepadKey, GamepadLayout, GamepadMode, PhysicalKey, TabletMode,
+    Vec2,
+};
 
 fn advance(
     phys: &mut CatPhysics,
@@ -328,4 +331,111 @@ fn scruff_drag_shake_dizzy_and_pose_dirty_skip_and_nan_healing() {
     );
     assert!(phys.is_sane());
     assert_eq!(phys.total_pet_sessions, 42);
+}
+
+#[test]
+fn pen_tablet_mode_tracks_nib_draws_ink_trail_and_decays_cleanly() {
+    let mut phys = CatPhysics::default();
+    let mut input = InputState::new();
+    let cfg = PhysicsConfig {
+        tablet_mode: TabletMode::Auto,
+        ..PhysicsConfig::default()
+    };
+    let mut now = 10.0;
+
+    // Auto mode stays inactive with no tablet attached
+    advance(&mut phys, &input, &cfg, &mut now, 0.1, 1.0 / 60.0);
+    assert!(!phys.tablet_active);
+
+    // Simulate external graphics tablet stylus pen press & stroke across screen
+    input.on_tablet_pen_activity(now);
+    input.left_mouse_down = true;
+    for i in 0..24 {
+        now += 1.0 / 60.0;
+        let t = i as f32 / 24.0;
+        input.cursor_norm = Vec2::new(0.2 + 0.6 * t, 0.3 + 0.35 * (t * 4.0).sin().abs());
+        input.last_mouse_move_time = now;
+        phys.step(
+            1.0 / 60.0,
+            &input,
+            &cfg,
+            WindowBounds::default(),
+            (400 + i * 12, 300),
+            now,
+        );
+    }
+    assert!(phys.tablet_active);
+    assert!(phys.tablet_pen_press.value > 0.7);
+    assert!(
+        phys.tablet_trail.len() >= 4,
+        "expected glowing ink trail points, got {}",
+        phys.tablet_trail.len()
+    );
+    assert!(phys.left_paw_on_mouse);
+    assert!(!phys.left_paw_active);
+
+    // After lifting stylus and letting trail age > 0.75s, ink fades out completely
+    input.left_mouse_down = false;
+    advance(&mut phys, &input, &cfg, &mut now, 0.9, 1.0 / 60.0);
+    assert!(phys.tablet_trail.is_empty());
+    assert!(phys.tablet_pen_press.value < 0.05);
+}
+
+#[test]
+fn gamepad_mode_activates_controller_wakes_maru_and_suppresses_tablet() {
+    let mut phys = CatPhysics::default();
+    let mut input = InputState::new();
+    let cfg = PhysicsConfig {
+        gamepad_mode: GamepadMode::Auto,
+        tablet_mode: TabletMode::AlwaysOn,
+        ..PhysicsConfig::default()
+    };
+    let mut now = 140.0;
+    phys.sleepiness = 1.0;
+
+    // Attach PlayStation controller with stick tilt + Cross button pressed
+    let gp_in = GamepadInput {
+        keys: GamepadKey::South.bit() | GamepadKey::Rb.bit(),
+        x: 0.75,
+        y: -0.45,
+        lt: 0.0,
+        rt: 0.8,
+    };
+    input.set_gamepad_state(true, GamepadLayout::PlayStation, gp_in, now);
+    advance(&mut phys, &input, &cfg, &mut now, 0.35, 1.0 / 60.0);
+
+    assert!(phys.gamepad.active);
+    assert_eq!(phys.gamepad.layout, GamepadLayout::PlayStation);
+    assert!(
+        !phys.tablet_active,
+        "gamepad should take precedence over tablet"
+    );
+    assert!(
+        phys.sleepiness < 0.1,
+        "gamepad activity should wake sleeping Maru"
+    );
+    assert!(phys.left_paw_active && phys.right_paw_active);
+    assert!(phys.gamepad.x > 0.3);
+    assert!((phys.desired_frame_interval(&input, true, false, now) - (1.0 / 60.0)).abs() < 1e-6);
+
+    // Pose key distinguishes active gamepad states
+    let theme = DeskTheme::cozy_cream_lime();
+    let pose_a = phys.export_pose(&input, &cfg);
+    let key_a = RenderedPoseKey::from_frame(720, 640, &pose_a, &theme);
+    input.set_gamepad_state(
+        true,
+        GamepadLayout::PlayStation,
+        GamepadInput {
+            keys: GamepadKey::North.bit(),
+            x: -0.75,
+            y: 0.45,
+            lt: 0.9,
+            rt: 0.0,
+        },
+        now,
+    );
+    advance(&mut phys, &input, &cfg, &mut now, 0.2, 1.0 / 60.0);
+    let pose_b = phys.export_pose(&input, &cfg);
+    let key_b = RenderedPoseKey::from_frame(720, 640, &pose_b, &theme);
+    assert_ne!(key_a, key_b);
 }

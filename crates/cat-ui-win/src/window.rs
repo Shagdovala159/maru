@@ -10,7 +10,7 @@ use cat_character::{CatCharacterSpec, DeskTheme};
 use cat_platform_win::AppConfig;
 use cat_platform_win::tray::create_maru_tray_icon;
 use cat_renderer::CatRenderer;
-use cat_rig::DeskHandedness;
+use cat_rig::{DeskHandedness, GamepadMode};
 use egui::{
     Color32, ColorImage, Event, FontData, FontDefinitions, FontFamily, Frame, Key, Modifiers,
     MouseWheelUnit, PointerButton, Pos2, RawInput, Rect, TextureHandle, TextureOptions, ViewportId,
@@ -504,6 +504,7 @@ struct PreviewSignature {
     white_sticker_outline: bool,
     flip_horizontal: bool,
     cozy_tuck_paw: bool,
+    gamepad_mode: GamepadMode,
     demo: PreviewDemoState,
 }
 
@@ -819,6 +820,7 @@ impl SettingsWindow {
             white_sticker_outline: cfg.white_sticker_outline,
             flip_horizontal: cfg.flip_horizontal,
             cozy_tuck_paw: cfg.cozy_tuck_paw,
+            gamepad_mode: cfg.gamepad_mode,
             demo: self.studio.preview,
         };
         if self.last_preview_sig.as_ref() == Some(&sig) && self.preview_texture.is_some() {

@@ -4,6 +4,7 @@
 //! 3. HKL-aware `GetAsyncKeyState` fallback + 5-second auto-recovery + UIPI elevation check.
 
 use crate::dpi::normalized_cursor_on_active_monitor;
+use crate::gamepad::WinGamepadEngine;
 use crate::keymap::{
     foreground_keyboard_layout, map_raw_input_key, physical_key_to_vk, resolve_async_vk_for_hkl,
 };
@@ -11,6 +12,8 @@ use cat_input_state::{
     HookKeyEvent, InputEvent, InputState, MouseButton, normalize_scan, valid_packet,
 };
 use cat_rig::PhysicalKey;
+use std::collections::HashMap;
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -29,8 +32,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_PAUSE, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows::Win32::UI::Input::{
-    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
-    RIDEV_DEVNOTIFY, RIDEV_INPUTSINK, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE, RegisterRawInputDevices,
+    GetRawInputData, GetRawInputDeviceInfoW, GetRawInputDeviceList, HRAWINPUT, RAWINPUT,
+    RAWINPUTDEVICE, RAWINPUTDEVICELIST, RAWINPUTHEADER, RID_DEVICE_INFO, RID_INPUT,
+    RIDEV_DEVNOTIFY, RIDEV_INPUTSINK, RIDI_DEVICEINFO, RIDI_DEVICENAME, RIM_TYPEHID,
+    RIM_TYPEKEYBOARD, RIM_TYPEMOUSE, RegisterRawInputDevices,
 };
 use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -138,6 +143,8 @@ pub struct WinInputEngine {
     cached_hkl: isize,
     cached_async_vks: Vec<u32>,
     last_async_poll_time: f64,
+    verified_pen_cache: HashMap<usize, bool>,
+    last_tablet_scan_time: f64,
 }
 
 impl Default for WinInputEngine {
@@ -156,6 +163,8 @@ impl WinInputEngine {
             cached_hkl: 0,
             cached_async_vks: Vec::new(),
             last_async_poll_time: -10.0,
+            verified_pen_cache: HashMap::new(),
+            last_tablet_scan_time: -10.0,
         }
     }
 
@@ -177,6 +186,13 @@ impl WinInputEngine {
                 usUsagePage: 0x01,
                 usUsage: 0x02,
                 dwFlags: RIDEV_INPUTSINK,
+                hwndTarget: hwnd,
+            },
+            // Pen Digitizer (Digitizers 0x0D, Usage 0x02) — detects graphics tablet stylus activity
+            RAWINPUTDEVICE {
+                usUsagePage: 0x0D,
+                usUsage: 0x02,
+                dwFlags: RIDEV_INPUTSINK | RIDEV_DEVNOTIFY,
                 hwndTarget: hwnd,
             },
         ];
@@ -288,7 +304,13 @@ impl WinInputEngine {
     }
 
     /// Handles `WM_INPUT` using a stack-allocated 256-byte buffer (zero heap alloc at 8000 Hz!).
-    pub fn handle_raw_input(&mut self, l_param: LPARAM, now: f64, out: &mut Vec<InputEvent>) {
+    pub fn handle_raw_input(
+        &mut self,
+        l_param: LPARAM,
+        now: f64,
+        gamepad: &mut WinGamepadEngine,
+        out: &mut Vec<InputEvent>,
+    ) {
         let hraw = HRAWINPUT(l_param.0 as *mut _);
         let header_size = std::mem::size_of::<RAWINPUTHEADER>() as u32;
         let mut size: u32 = 0;
@@ -394,6 +416,108 @@ impl WinInputEngine {
             if (btn_flags & RI_MOUSE_WHEEL) != 0 {
                 self.state.on_raw_mouse_wheel(btn_data as i16, now, out);
             }
+        } else if dw_type == RIM_TYPEHID.0 {
+            let h_dev = raw.header.hDevice;
+            let dev_key = h_dev.0 as usize;
+            let is_pen = if let Some(&cached) = self.verified_pen_cache.get(&dev_key) {
+                cached
+            } else {
+                if self.verified_pen_cache.len() > 64 {
+                    self.verified_pen_cache.clear();
+                }
+                let ok = Self::is_external_pen_device(h_dev);
+                self.verified_pen_cache.insert(dev_key, ok);
+                ok
+            };
+            if is_pen {
+                self.state.on_tablet_pen_activity(now);
+            } else {
+                let hid = unsafe { &raw.data.hid };
+                let size_hid = hid.dwSizeHid as usize;
+                let count = hid.dwCount as usize;
+                let base_offset =
+                    (&raw const hid.bRawData as usize).saturating_sub(data_ptr as usize);
+                if size_hid > 0 && count > 0 && base_offset < (size as usize) {
+                    let avail = (size as usize) - base_offset;
+                    let max_count = count.min(avail / size_hid);
+                    let raw_slice = unsafe {
+                        std::slice::from_raw_parts(data_ptr.add(base_offset), max_count * size_hid)
+                    };
+                    gamepad.handle_raw_hid(h_dev, raw_slice, size_hid, max_count);
+                }
+            }
+        }
+    }
+
+    fn is_external_pen_device(h_dev: HANDLE) -> bool {
+        unsafe {
+            let mut info = RID_DEVICE_INFO {
+                cbSize: std::mem::size_of::<RID_DEVICE_INFO>() as u32,
+                ..Default::default()
+            };
+            let mut len = std::mem::size_of::<RID_DEVICE_INFO>() as u32;
+            if GetRawInputDeviceInfoW(
+                h_dev,
+                RIDI_DEVICEINFO,
+                Some((&raw mut info).cast::<c_void>()),
+                &mut len,
+            ) == u32::MAX
+            {
+                return false;
+            }
+            if info.dwType != RIM_TYPEHID
+                || info.Anonymous.hid.usUsagePage != 0x0D
+                || info.Anonymous.hid.usUsage != 0x02
+            {
+                return false;
+            }
+            let mut name_len = 0u32;
+            if GetRawInputDeviceInfoW(h_dev, RIDI_DEVICENAME, None, &mut name_len) == u32::MAX
+                || name_len == 0
+            {
+                return false;
+            }
+            let mut path_w = vec![0u16; name_len as usize];
+            if GetRawInputDeviceInfoW(
+                h_dev,
+                RIDI_DEVICENAME,
+                Some(path_w.as_mut_ptr().cast::<c_void>()),
+                &mut name_len,
+            ) == u32::MAX
+            {
+                return false;
+            }
+            let path = String::from_utf16_lossy(&path_w).to_ascii_uppercase();
+            !(path.contains("ROOT#")
+                || path.contains("VIRTUAL")
+                || path.contains("VHID")
+                || path.contains("HID_DEVICE_SYSTEM"))
+        }
+    }
+
+    /// Periodically scans attached Raw Input HID list for physical external drawing tablets.
+    pub fn refresh_tablet_presence(&mut self, now: f64) {
+        if now - self.last_tablet_scan_time < 2.5 {
+            return;
+        }
+        self.last_tablet_scan_time = now;
+        unsafe {
+            let mut count = 0u32;
+            let entry_sz = std::mem::size_of::<RAWINPUTDEVICELIST>() as u32;
+            if GetRawInputDeviceList(None, &mut count, entry_sz) == u32::MAX || count == 0 {
+                self.state.tablet_hardware_present = false;
+                return;
+            }
+            let mut list = vec![RAWINPUTDEVICELIST::default(); count as usize];
+            let read = GetRawInputDeviceList(Some(list.as_mut_ptr()), &mut count, entry_sz);
+            if read == u32::MAX {
+                self.state.tablet_hardware_present = false;
+                return;
+            }
+            let found = list[..(read as usize).min(list.len())]
+                .iter()
+                .any(|d| d.dwType == RIM_TYPEHID && Self::is_external_pen_device(d.hDevice));
+            self.state.tablet_hardware_present = found;
         }
     }
 

@@ -3,10 +3,35 @@
 use cat_audio::AudioConfig;
 use cat_character::DeskTheme;
 use cat_physics::PhysicsConfig;
-use cat_rig::DeskHandedness;
+use cat_rig::{DeskHandedness, GamepadMode, TabletMode};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+
+/// OBS & streaming window capture mode (Red-Line #6: GreenScreen recreates a non-layered HWND).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum ObsCaptureMode {
+    /// Normal desktop transparent overlay (`WS_EX_LAYERED | WS_EX_TOOLWINDOW`).
+    #[default]
+    Off = 0,
+    /// OBS Transparent capture: removes `WS_EX_TOOLWINDOW` for Windows Graphics Capture (WGC).
+    Transparent = 1,
+    /// OBS Green Screen: recreates a fresh non-layered standard HWND filled with `#00FF00`.
+    GreenScreen = 2,
+}
+
+impl ObsCaptureMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Transparent, Self::GreenScreen];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off (Normal Overlay)",
+            Self::Transparent => "OBS Transparent (WGC)",
+            Self::GreenScreen => "OBS Green Screen (#00FF00)",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -34,6 +59,11 @@ pub struct AppConfig {
     pub enable_drag_animation: bool,
     pub always_hunt: bool,
     pub auto_headphones_on_music: bool,
+    pub password_privacy: bool,
+    pub tablet_mode: TabletMode,
+    pub gamepad_mode: GamepadMode,
+    pub obs_capture_mode: ObsCaptureMode,
+    pub obs_hide_desktop: bool,
     pub theme: DeskTheme,
     pub audio: AudioConfig,
 }
@@ -64,6 +94,11 @@ impl Default for AppConfig {
             enable_drag_animation: true,
             always_hunt: false,
             auto_headphones_on_music: true,
+            password_privacy: true,
+            tablet_mode: TabletMode::Auto,
+            gamepad_mode: GamepadMode::Auto,
+            obs_capture_mode: ObsCaptureMode::Off,
+            obs_hide_desktop: false,
             theme: DeskTheme::cozy_cream_lime(),
             audio: AudioConfig::default(),
         }
@@ -90,6 +125,9 @@ impl AppConfig {
             enable_drag_animation: self.enable_drag_animation,
             always_hunt: self.always_hunt,
             auto_headphones_on_music: self.auto_headphones_on_music,
+            password_privacy: self.password_privacy,
+            tablet_mode: self.tablet_mode,
+            gamepad_mode: self.gamepad_mode,
         }
     }
 

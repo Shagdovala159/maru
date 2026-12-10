@@ -109,30 +109,29 @@ fn studio_all_tabs_render_cleanly_to_bgra_and_preview_png() {
             "Tab {tab:?} painted too few UI pixels ({non_bg})"
         );
 
-        // Save visual verification screenshots for the Recolor & Audio Studio tabs
-        if tab == StudioTab::Recolor || tab == StudioTab::Audio {
-            let out_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("..")
-                .join("..")
-                .join("preview_out");
-            let _ = std::fs::create_dir_all(&out_dir);
-            let filename = if tab == StudioTab::Recolor {
-                "maru_studio_recolor.png"
-            } else {
-                "maru_studio_audio.png"
-            };
-            let out_path = out_dir.join(filename);
-            if let Ok(file) = std::fs::File::create(&out_path) {
-                let mut enc = png::Encoder::new(file, w as u32, h as u32);
-                enc.set_color(png::ColorType::Rgba);
-                enc.set_depth(png::BitDepth::Eight);
-                if let Ok(mut writer) = enc.write_header() {
-                    let mut rgba = Vec::with_capacity(bgra.len());
-                    for px in bgra.as_chunks::<4>().0 {
-                        rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
-                    }
-                    let _ = writer.write_image_data(&rgba);
+        // Save visual verification screenshots for all 4 Studio tabs
+        let out_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("preview_out");
+        let _ = std::fs::create_dir_all(&out_dir);
+        let filename = match tab {
+            StudioTab::Recolor => "maru_studio_recolor.png",
+            StudioTab::Behavior => "maru_studio_behavior.png",
+            StudioTab::Audio => "maru_studio_audio.png",
+            StudioTab::System => "maru_studio_system.png",
+        };
+        let out_path = out_dir.join(filename);
+        if let Ok(file) = std::fs::File::create(&out_path) {
+            let mut enc = png::Encoder::new(file, w as u32, h as u32);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            if let Ok(mut writer) = enc.write_header() {
+                let mut rgba = Vec::with_capacity(bgra.len());
+                for px in bgra.as_chunks::<4>().0 {
+                    rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
                 }
+                let _ = writer.write_image_data(&rgba);
             }
         }
     }

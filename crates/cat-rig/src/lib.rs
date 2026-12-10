@@ -1,5 +1,16 @@
 //! Single source of truth for Maru Desktop's 360x320 2.5D rig, jaw clipping,
-//! 65% mechanical keyboard layout, true left-handed desk mirroring, and 2D mousepad mapping.
+//! 65% mechanical keyboard layout, true left-handed desk mirroring, 2D mousepad mapping,
+//! and peripheral geometry (Pen Tablet + Gamepad 3-coil helical tail).
+
+pub mod gamepad;
+
+pub use gamepad::{
+    GAMEPAD_BADGE_X, GAMEPAD_BADGE_Y, GAMEPAD_CENTER_Y, GAMEPAD_HIT_BOTTOM, GAMEPAD_HIT_HALF_WIDTH,
+    GAMEPAD_HIT_TOP, GAMEPAD_TAIL_WIDTH, GamepadBoard, GamepadInput, GamepadKey, GamepadLayout,
+    GamepadMode, GamepadPose, GamepadTailPath, STYLUS_BARREL_GRIP_DISTANCE,
+    STYLUS_BASE_ANGLE_LEFT_HANDED, STYLUS_BASE_ANGLE_RIGHT_HANDED, TabletMode, gamepad_coil_point,
+    tablet_quad_point,
+};
 
 use serde::{Deserialize, Serialize};
 use std::ops::{Add, Mul, Sub};

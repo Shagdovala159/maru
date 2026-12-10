@@ -1,6 +1,9 @@
 use cat_character::{CatCharacterSpec, DeskTheme};
-use cat_renderer::{CatPose, CatRenderer, FloatingPill, Particle, ParticleKind};
-use cat_rig::{DeskHandedness, KeyboardLayout, PhysicalKey, Vec2};
+use cat_renderer::{CatPose, CatRenderer, FloatingPill, Particle, ParticleKind, TabletStrokePoint};
+use cat_rig::{
+    DeskHandedness, GamepadBoard, GamepadInput, GamepadKey, GamepadLayout, GamepadPose,
+    KeyboardLayout, PhysicalKey, Vec2, tablet_quad_point,
+};
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::PathBuf;
@@ -206,6 +209,129 @@ fn build_6_poses() -> Vec<(&'static str, CatPose, DeskTheme)> {
     ]
 }
 
+fn build_phase5_poses() -> Vec<(&'static str, CatPose, DeskTheme, Option<Color>)> {
+    let warm_bg = Some(Color::from_rgba8(0xF5, 0xF1, 0xE8, 0xFF));
+    let green_bg = Some(Color::from_rgba8(0x00, 0xFF, 0x00, 0xFF));
+
+    // 1. Music Headphones + Pulsing LEDs + Floating Musical Notes + Cozy Rhythm
+    let mut p_music = CatPose::with_handedness(DeskHandedness::RightHanded);
+    p_music.music_intensity = 1.0;
+    p_music.music_phase = 0.9;
+    p_music.head_tilt = 0.14;
+    p_music.head_offset_y = -2.4;
+    p_music.tail_phase = 1.1;
+    p_music.cozy_smile_intensity = 0.85;
+    let t_music = DeskTheme::cozy_cream_lime();
+
+    // 2. Pen Tablet Mode + Glowing Ink Trail + Held Stylus
+    let mut p_tablet = CatPose::with_handedness(DeskHandedness::RightHanded);
+    p_tablet.tablet_active = true;
+    p_tablet.tablet_pen_press = 1.0;
+    p_tablet.tablet_pen_tilt = 0.24;
+    for (u, v, age) in [
+        (0.22_f32, 0.68_f32, 0.58_f32),
+        (0.32, 0.42, 0.46),
+        (0.44, 0.58, 0.34),
+        (0.56, 0.34, 0.20),
+        (0.68, 0.48, 0.10),
+        (0.76, 0.38, 0.02),
+    ] {
+        p_tablet.tablet_trail.push(TabletStrokePoint {
+            point: tablet_quad_point(u, v, DeskHandedness::RightHanded),
+            age,
+        });
+    }
+    let nib = tablet_quad_point(0.76, 0.38, DeskHandedness::RightHanded);
+    p_tablet.tablet_nib = nib;
+    p_tablet.left_paw = nib + Vec2::new(-12.0, -14.0);
+    p_tablet.left_paw_active = false;
+    p_tablet.left_paw_on_mouse = true;
+    p_tablet.right_paw_tuck = 0.9;
+    p_tablet.head_yaw = -0.35;
+    p_tablet.head_pitch = 0.28;
+    p_tablet.eye_gaze = Vec2::new(-0.4, 0.45);
+    let mut t_tablet = DeskTheme::pastel_mint();
+    t_tablet.show_keycap_legends = true;
+
+    // 3. Gamepad Mode (Xbox) + 3-Coil Helical Tail + Animated Thumbstick & Triggers
+    let mut p_xbox = CatPose::with_handedness(DeskHandedness::RightHanded);
+    let mut gp_xbox = GamepadPose::default();
+    let xbox_in = GamepadInput {
+        keys: GamepadKey::South.bit() | GamepadKey::Rb.bit() | GamepadKey::Left.bit(),
+        x: -0.68,
+        y: -0.40,
+        lt: 0.25,
+        rt: 0.92,
+    };
+    for _ in 0..14 {
+        gp_xbox.update(xbox_in, Some(GamepadLayout::Xbox), 1.0 / 60.0);
+    }
+    let seat_r = DeskHandedness::RightHanded.seat_anchor();
+    let board_xbox = GamepadBoard::new(&gp_xbox, 0.4, seat_r.x);
+    p_xbox.time = 0.4;
+    p_xbox.left_paw = board_xbox.paw_pos(&gp_xbox, true, gp_xbox.left_lift, seat_r.x, seat_r.y);
+    p_xbox.right_paw = board_xbox.paw_pos(&gp_xbox, false, gp_xbox.right_lift, seat_r.x, seat_r.y);
+    p_xbox.left_paw_active = true;
+    p_xbox.right_paw_active = true;
+    p_xbox.gamepad = gp_xbox;
+    p_xbox.head_yaw = -0.22;
+    p_xbox.head_pitch = 0.25;
+    p_xbox.eye_gaze = Vec2::new(-0.35, 0.35);
+    let t_xbox = DeskTheme::midnight_navy();
+
+    // 4. OBS Green Screen (#00FF00) + PlayStation Controller + Headphones + White Sticker Outline
+    let mut p_obs = CatPose::with_handedness(DeskHandedness::RightHanded);
+    p_obs.time = 0.8;
+    p_obs.music_intensity = 1.0;
+    p_obs.music_phase = 2.2;
+    p_obs.white_sticker_outline = true;
+    let mut gp_ps = GamepadPose::default();
+    let ps_in = GamepadInput {
+        keys: GamepadKey::East.bit() | GamepadKey::North.bit() | GamepadKey::Lb.bit(),
+        x: 0.62,
+        y: 0.30,
+        lt: 0.85,
+        rt: 0.0,
+    };
+    for _ in 0..14 {
+        gp_ps.update(ps_in, Some(GamepadLayout::PlayStation), 1.0 / 60.0);
+    }
+    let board_ps = GamepadBoard::new(&gp_ps, p_obs.time, seat_r.x);
+    p_obs.left_paw = board_ps.paw_pos(&gp_ps, true, gp_ps.left_lift, seat_r.x, seat_r.y);
+    p_obs.right_paw = board_ps.paw_pos(&gp_ps, false, gp_ps.right_lift, seat_r.x, seat_r.y);
+    p_obs.left_paw_active = true;
+    p_obs.right_paw_active = true;
+    p_obs.gamepad = gp_ps;
+    let t_obs = DeskTheme::cozy_cream_lime();
+
+    vec![
+        (
+            "1. Music Headphones + Floating Notes",
+            p_music,
+            t_music,
+            warm_bg,
+        ),
+        (
+            "2. Pen Tablet + Ink Trail + Stylus",
+            p_tablet,
+            t_tablet,
+            warm_bg,
+        ),
+        (
+            "3. Gamepad Xbox + 3-Coil Helical Tail",
+            p_xbox,
+            t_xbox,
+            warm_bg,
+        ),
+        (
+            "4. OBS Green Screen (#00FF00) + PS Pad",
+            p_obs,
+            t_obs,
+            green_bg,
+        ),
+    ]
+}
+
 fn main() {
     let spec = CatCharacterSpec::maru();
     let font_bytes = load_system_bold_font();
@@ -244,6 +370,28 @@ fn main() {
     let sheet_path = out_dir.join("maru_6pose_preview.png");
     save_pixmap_png(&sheet, &sheet_path);
     println!("Saved 6-pose sheet: {}", sheet_path.display());
+
+    // Phase 5 visual showcase sheet (2x2 grid: Music, Pen Tablet, Gamepad Xbox, OBS Green Screen)
+    let p5_poses = build_phase5_poses();
+    let mut p5_sheet = Pixmap::new(cell_w * 2, cell_h * 2).expect("phase5 sheet pixmap");
+    p5_sheet.fill(bg);
+    for (idx, (name, pose, theme, panel_bg)) in p5_poses.iter().enumerate() {
+        let pm = renderer.render_to_pixmap(pose, &spec, theme, scale, *panel_bg);
+        let col = (idx % 2) as i32;
+        let row = (idx / 2) as i32;
+        p5_sheet.draw_pixmap(
+            col * cell_w as i32,
+            row * cell_h as i32,
+            pm.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+        println!("Rendered Phase 5 panel {}: {name}", idx + 1);
+    }
+    let p5_path = out_dir.join("maru_phase5_preview.png");
+    save_pixmap_png(&p5_sheet, &p5_path);
+    println!("Saved Phase 5 sheet: {}", p5_path.display());
 
     // Benchmark warm cached render @ 2x DPI (720x640)
     let (_, bench_pose, bench_theme) = &poses[1];

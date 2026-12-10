@@ -11,7 +11,7 @@ use cat_platform_win::{
 use cat_renderer::{CatPose, CatRenderer};
 use cat_rig::Vec2;
 use cat_ui_win::SettingsWindow;
-use tiny_skia::Pixmap;
+use tiny_skia::{Color, Pixmap};
 
 fn load_system_bold_font() -> Option<Vec<u8>> {
     // Prefer compact crisp bold screen fonts (~200 KB) to keep idle RAM well under 15 MB.
@@ -86,6 +86,14 @@ impl OverlayDelegate for LiveMaruApp {
         }
     }
 
+    fn on_password_focus(&mut self, focused: bool) {
+        self.physics.set_password_focused(focused);
+    }
+
+    fn on_music_state(&mut self, playing: bool) {
+        self.physics.is_music_playing = playing;
+    }
+
     fn on_open_settings(&mut self, _cfg: &mut AppConfig) {
         if let Some(win) = self.settings_window.as_ref() {
             win.focus();
@@ -133,6 +141,7 @@ impl OverlayDelegate for LiveMaruApp {
             config_changed: actions.config_changed,
             scale_changed: actions.scale_changed,
             topmost_changed: actions.topmost_changed,
+            obs_changed: actions.obs_changed,
             reset_position: actions.reset_position,
             is_open,
         }
@@ -259,9 +268,23 @@ impl OverlayDelegate for LiveMaruApp {
         (self.stats.today_keys, self.stats.total_pet_sessions)
     }
 
-    fn render_frame(&mut self, cfg: &AppConfig, pixmap: &mut Pixmap) {
-        self.renderer
-            .render(&self.pose, &self.spec, &cfg.theme, None, pixmap);
+    fn render_frame(&mut self, cfg: &AppConfig, green_screen: bool, pixmap: &mut Pixmap) {
+        let clear = if green_screen {
+            Some(Color::from_rgba8(0, 255, 0, 255))
+        } else {
+            None
+        };
+        if green_screen && self.pose.marquee_enabled {
+            // Suppress RGB marquee frame in Green Screen so neon borders never bleed into chroma key.
+            let prev = self.pose.marquee_enabled;
+            self.pose.marquee_enabled = false;
+            self.renderer
+                .render(&self.pose, &self.spec, &cfg.theme, clear, pixmap);
+            self.pose.marquee_enabled = prev;
+        } else {
+            self.renderer
+                .render(&self.pose, &self.spec, &cfg.theme, clear, pixmap);
+        }
     }
 
     fn on_shutdown(&mut self) {
@@ -279,6 +302,8 @@ fn parse_run_options() -> RunOptions {
             opts.takeover = true;
         } else if arg == "--open-settings" {
             opts.open_settings_on_start = true;
+        } else if arg == "--obs-green" {
+            opts.obs_green_screen_on_start = true;
         } else if arg == "--smoke-exit"
             && let Some(secs_str) = args.next()
             && let Ok(secs) = secs_str.parse::<f64>()

@@ -3,7 +3,7 @@
 //!
 //! Zero OS dependencies — shared across Windows (`cat-platform-win`) and future macOS (`cat-ffi`).
 
-use cat_rig::{PhysicalKey, Vec2};
+use cat_rig::{GamepadInput, GamepadLayout, PhysicalKey, Vec2};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 
@@ -398,6 +398,14 @@ pub struct InputState {
     last_raw_left_btn_time: f64,
     last_raw_right_btn_time: f64,
     last_raw_middle_btn_time: f64,
+
+    // Phase 5 peripherals: Pen Tablet & Gamepad (Pure Core state)
+    pub tablet_hardware_present: bool,
+    pub last_tablet_event_time: f64,
+    pub gamepad_connected: bool,
+    pub gamepad_detected_layout: GamepadLayout,
+    pub gamepad_input: GamepadInput,
+    pub last_gamepad_activity_time: f64,
 }
 
 impl Default for InputState {
@@ -437,6 +445,12 @@ impl InputState {
             last_raw_left_btn_time: 0.0,
             last_raw_right_btn_time: 0.0,
             last_raw_middle_btn_time: 0.0,
+            tablet_hardware_present: false,
+            last_tablet_event_time: -100.0,
+            gamepad_connected: false,
+            gamepad_detected_layout: GamepadLayout::Xbox,
+            gamepad_input: GamepadInput::default(),
+            last_gamepad_activity_time: -100.0,
         }
     }
 
@@ -691,6 +705,46 @@ impl InputState {
         self.last_raw_left_btn_time = 0.0;
         self.last_raw_right_btn_time = 0.0;
         self.last_raw_middle_btn_time = 0.0;
+        self.gamepad_input = GamepadInput::default();
+    }
+
+    /// Marks pen-digitizer activity so Pen Tablet mode activates automatically.
+    pub fn on_tablet_pen_activity(&mut self, now: f64) {
+        self.tablet_hardware_present = true;
+        self.last_tablet_event_time = now;
+        self.last_mouse_move_time = now;
+    }
+
+    /// Updates connected controller state from XInput/HID or macOS GameController.
+    pub fn set_gamepad_state(
+        &mut self,
+        connected: bool,
+        layout: GamepadLayout,
+        input: GamepadInput,
+        now: f64,
+    ) {
+        let changed =
+            connected && (input.keys != self.gamepad_input.keys || input.has_meaningful_input());
+        self.gamepad_connected = connected;
+        self.gamepad_detected_layout = layout;
+        self.gamepad_input = if connected {
+            input
+        } else {
+            GamepadInput::default()
+        };
+        if changed {
+            self.last_gamepad_activity_time = now;
+        }
+    }
+
+    #[inline]
+    pub fn is_tablet_recent(&self, now: f64) -> bool {
+        self.tablet_hardware_present && (now - self.last_tablet_event_time) < 12.0
+    }
+
+    #[inline]
+    pub fn is_gamepad_recent(&self, now: f64) -> bool {
+        self.gamepad_connected && (now - self.last_gamepad_activity_time) < 15.0
     }
 
     /// Checks whether Windows keyboard delivery has stalled and needs a 5-second periodic recovery.

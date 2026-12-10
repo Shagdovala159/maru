@@ -2,9 +2,12 @@
 
 use cat_audio::{PurrMode, SwitchProfile};
 use cat_character::{DeskTheme, Rgba8};
-use cat_platform_win::AppConfig;
-use cat_renderer::{CatPose, Particle, ParticleKind};
-use cat_rig::{DeskHandedness, KeyboardLayout, PhysicalKey, Vec2};
+use cat_platform_win::{AppConfig, ObsCaptureMode, autostart};
+use cat_renderer::{CatPose, Particle, ParticleKind, TabletStrokePoint};
+use cat_rig::{
+    DeskHandedness, GamepadBoard, GamepadInput, GamepadKey, GamepadLayout, GamepadMode,
+    GamepadPose, KeyboardLayout, PhysicalKey, TabletMode, Vec2, tablet_quad_point,
+};
 use egui::color_picker::{Alpha, color_picker_color32};
 use egui::{
     Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Sense, Slider,
@@ -109,6 +112,9 @@ pub struct PreviewDemoState {
     pub mouse_right: bool,
     pub scroll_glow: bool,
     pub happy_hearts: bool,
+    pub music: bool,
+    pub tablet: bool,
+    pub gamepad: bool,
 }
 
 impl Default for PreviewDemoState {
@@ -119,6 +125,9 @@ impl Default for PreviewDemoState {
             mouse_right: false,
             scroll_glow: false,
             happy_hearts: false,
+            music: false,
+            tablet: false,
+            gamepad: false,
         }
     }
 }
@@ -129,6 +138,7 @@ pub struct StudioActions {
     pub config_changed: bool,
     pub scale_changed: bool,
     pub topmost_changed: bool,
+    pub obs_changed: bool,
     pub audio_changed: bool,
     pub reset_position: bool,
     pub preview_switch: bool,
@@ -142,6 +152,7 @@ pub struct StudioState {
     pub tab: StudioTab,
     pub active_slot: ColorSlot,
     pub preview: PreviewDemoState,
+    pub autostart_enabled: bool,
 }
 
 impl Default for StudioState {
@@ -150,6 +161,7 @@ impl Default for StudioState {
             tab: StudioTab::Recolor,
             active_slot: ColorSlot::KeyPressGlow,
             preview: PreviewDemoState::default(),
+            autostart_enabled: autostart::is_autostart_enabled(),
         }
     }
 }
@@ -235,6 +247,71 @@ impl StudioState {
                 pos: Vec2::new(224.0, 62.0),
                 progress: 0.42,
             });
+        }
+
+        if self.preview.music {
+            pose.music_intensity = 1.0;
+            pose.music_phase = 0.85;
+            pose.head_tilt = 0.14;
+            pose.head_offset_y = -2.2;
+        }
+
+        if self.preview.gamepad {
+            let layout = cfg
+                .gamepad_mode
+                .resolved_layout(GamepadLayout::Xbox)
+                .unwrap_or(GamepadLayout::Xbox);
+            let mut gp = GamepadPose::default();
+            let gp_in = GamepadInput {
+                keys: GamepadKey::South.bit() | GamepadKey::Rb.bit() | GamepadKey::Up.bit(),
+                x: -0.58,
+                y: -0.32,
+                lt: 0.0,
+                rt: 0.72,
+            };
+            for _ in 0..12 {
+                gp.update(gp_in, Some(layout), 1.0 / 60.0);
+            }
+            let seat = cfg.handedness.seat_anchor();
+            let board = GamepadBoard::new(&gp, pose.time, seat.x);
+            pose.left_paw = board.paw_pos(&gp, true, gp.left_lift, seat.x, seat.y);
+            pose.right_paw = board.paw_pos(&gp, false, gp.right_lift, seat.x, seat.y);
+            pose.left_paw_active = true;
+            pose.right_paw_active = true;
+            pose.left_paw_on_mouse = false;
+            pose.right_paw_on_mouse = false;
+            pose.left_paw_tuck = 0.0;
+            pose.right_paw_tuck = 0.0;
+            pose.gamepad = gp;
+        } else if self.preview.tablet {
+            pose.tablet_active = true;
+            pose.tablet_pen_press = 1.0;
+            pose.tablet_pen_tilt = 0.22;
+            let samples = [
+                (0.28_f32, 0.62_f32, 0.52_f32),
+                (0.38, 0.44, 0.40),
+                (0.50, 0.56, 0.26),
+                (0.60, 0.38, 0.14),
+                (0.70, 0.46, 0.03),
+            ];
+            for (u, v, age) in samples {
+                pose.tablet_trail.push(TabletStrokePoint {
+                    point: tablet_quad_point(u, v, cfg.handedness),
+                    age,
+                });
+            }
+            let nib = tablet_quad_point(0.70, 0.46, cfg.handedness);
+            pose.tablet_nib = nib;
+            let grip = nib + Vec2::new(if left_handed { 12.0 } else { -12.0 }, -14.0);
+            if left_handed {
+                pose.right_paw = grip;
+                pose.right_paw_active = false;
+                pose.right_paw_on_mouse = true;
+            } else {
+                pose.left_paw = grip;
+                pose.left_paw_active = false;
+                pose.left_paw_on_mouse = true;
+            }
         }
 
         pose
@@ -380,6 +457,21 @@ impl StudioState {
                 ui.toggle_value(&mut self.preview.mouse_right, "R-Click");
                 ui.toggle_value(&mut self.preview.scroll_glow, "Scroll");
                 ui.toggle_value(&mut self.preview.happy_hearts, "Hearts");
+                ui.toggle_value(&mut self.preview.music, "Music");
+                if ui
+                    .toggle_value(&mut self.preview.tablet, "Tablet")
+                    .changed()
+                    && self.preview.tablet
+                {
+                    self.preview.gamepad = false;
+                }
+                if ui
+                    .toggle_value(&mut self.preview.gamepad, "Gamepad")
+                    .changed()
+                    && self.preview.gamepad
+                {
+                    self.preview.tablet = false;
+                }
             });
         });
 
@@ -779,6 +871,85 @@ impl StudioState {
                 actions.config_changed = true;
             }
         }
+
+        ui.add_space(12.0);
+        section_heading(ui, "Privacy, Music & Peripherals");
+        if ui
+            .checkbox(
+                &mut cfg.password_privacy,
+                "Password Privacy Guard (Shield Eyes & Mute in Password Fields)",
+            )
+            .changed()
+        {
+            actions.config_changed = true;
+        }
+        if ui
+            .checkbox(
+                &mut cfg.auto_headphones_on_music,
+                "Auto Headphones & Rhythm on Music (SMTC + WASAPI)",
+            )
+            .changed()
+        {
+            actions.config_changed = true;
+        }
+
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("Pen Tablet Mode")
+                .size(12.5)
+                .color(Color32::from_rgb(0xC2, 0xBC, 0xB2)),
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for mode in TabletMode::ALL {
+                let selected = cfg.tablet_mode == mode;
+                let btn =
+                    egui::Button::new(RichText::new(mode.label()).size(12.0).color(if selected {
+                        Color32::from_rgb(0x18, 0x17, 0x1B)
+                    } else {
+                        Color32::from_rgb(0xEB, 0xE6, 0xDC)
+                    }))
+                    .fill(if selected {
+                        Color32::from_rgb(0xC6, 0xCB, 0x7C)
+                    } else {
+                        Color32::from_rgb(0x2B, 0x2A, 0x32)
+                    })
+                    .corner_radius(CornerRadius::same(6));
+                if ui.add(btn).clicked() {
+                    cfg.tablet_mode = mode;
+                    actions.config_changed = true;
+                }
+            }
+        });
+
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("Gamepad Controller Mode (XInput & HID)")
+                .size(12.5)
+                .color(Color32::from_rgb(0xC2, 0xBC, 0xB2)),
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for mode in GamepadMode::ALL {
+                let selected = cfg.gamepad_mode == mode;
+                let btn =
+                    egui::Button::new(RichText::new(mode.label()).size(12.0).color(if selected {
+                        Color32::from_rgb(0x18, 0x17, 0x1B)
+                    } else {
+                        Color32::from_rgb(0xEB, 0xE6, 0xDC)
+                    }))
+                    .fill(if selected {
+                        Color32::from_rgb(0xF5, 0xA8, 0x3D)
+                    } else {
+                        Color32::from_rgb(0x2B, 0x2A, 0x32)
+                    })
+                    .corner_radius(CornerRadius::same(6));
+                if ui.add(btn).clicked() {
+                    cfg.gamepad_mode = mode;
+                    actions.config_changed = true;
+                }
+            }
+        });
     }
 
     fn show_audio_tab(&mut self, ui: &mut Ui, cfg: &mut AppConfig, actions: &mut StudioActions) {
@@ -966,11 +1137,66 @@ impl StudioState {
         {
             actions.config_changed = true;
         }
+        if ui
+            .checkbox(&mut self.autostart_enabled, "Start with Windows")
+            .changed()
+            && !autostart::set_autostart_enabled(self.autostart_enabled)
+        {
+            self.autostart_enabled = autostart::is_autostart_enabled();
+        }
 
         ui.add_space(10.0);
         if ui.button("Reset Maru Position to Bottom-Right").clicked() {
             actions.reset_position = true;
         }
+
+        ui.add_space(14.0);
+        section_heading(ui, "Streaming & OBS Capture");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for mode in ObsCaptureMode::ALL {
+                let selected = cfg.obs_capture_mode == mode;
+                let btn =
+                    egui::Button::new(RichText::new(mode.label()).size(12.0).color(if selected {
+                        Color32::from_rgb(0x18, 0x17, 0x1B)
+                    } else {
+                        Color32::from_rgb(0xEB, 0xE6, 0xDC)
+                    }))
+                    .fill(if selected {
+                        Color32::from_rgb(0xC6, 0xCB, 0x7C)
+                    } else {
+                        Color32::from_rgb(0x2B, 0x2A, 0x32)
+                    })
+                    .corner_radius(CornerRadius::same(6));
+                if ui.add(btn).clicked() {
+                    cfg.obs_capture_mode = mode;
+                    actions.obs_changed = true;
+                    actions.config_changed = true;
+                }
+            }
+        });
+        ui.add_space(4.0);
+        if ui
+            .add_enabled(
+                cfg.obs_capture_mode == ObsCaptureMode::Transparent,
+                egui::Checkbox::new(
+                    &mut cfg.obs_hide_desktop,
+                    "Hide on Desktop while streaming (OBS Transparent)",
+                ),
+            )
+            .changed()
+        {
+            actions.obs_changed = true;
+            actions.config_changed = true;
+        }
+        ui.label(
+            RichText::new(
+                "OBS Transparent strips WS_EX_TOOLWINDOW for Window Capture (WGC + Allow Transparency). \
+                 OBS Green Screen opens a fresh non-layered #00FF00 window ready for Chroma Key.",
+            )
+            .size(11.0)
+            .color(Color32::from_rgb(0x9A, 0x94, 0x8A)),
+        );
 
         ui.add_space(14.0);
         section_heading(ui, "Desktop Shortcuts & Tips");

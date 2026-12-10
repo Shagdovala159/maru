@@ -5,21 +5,29 @@
 pub mod config;
 
 #[cfg(windows)]
+pub mod autostart;
+#[cfg(windows)]
 pub mod dib;
 #[cfg(windows)]
 pub mod dpi;
+#[cfg(windows)]
+pub mod gamepad;
 #[cfg(windows)]
 pub mod input;
 #[cfg(windows)]
 pub mod keymap;
 #[cfg(windows)]
+pub mod music;
+#[cfg(windows)]
 pub mod overlay;
+#[cfg(windows)]
+pub mod password;
 #[cfg(windows)]
 pub mod stats;
 #[cfg(windows)]
 pub mod tray;
 
-pub use config::AppConfig;
+pub use config::{AppConfig, ObsCaptureMode};
 #[cfg(windows)]
 pub use keymap::layout_key_badge;
 #[cfg(windows)]

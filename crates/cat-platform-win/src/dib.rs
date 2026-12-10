@@ -5,9 +5,9 @@ use std::ffi::c_void;
 use tiny_skia::Pixmap;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, SIZE};
 use windows::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BitBlt,
     CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HBITMAP,
-    HDC, HGDIOBJ, ReleaseDC, SelectObject,
+    HDC, HGDIOBJ, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
 
@@ -177,6 +177,41 @@ impl LayeredSurface {
             }
         }
         ok
+    }
+
+    /// Copies `pixmap` (premultiplied RGBA) into the 32bpp BGRA DIB for non-layered OBS Green Screen
+    /// windows painted via `WM_PAINT` and `WM_PRINTCLIENT` (Red-Line #6).
+    pub fn update_opaque_dib(&mut self, pixmap: &Pixmap) -> bool {
+        let w = pixmap.width() as i32;
+        let h = pixmap.height() as i32;
+        if !self.ensure(w, h) {
+            return false;
+        }
+        let byte_len = (self.width as usize) * (self.height as usize) * 4;
+        let dst = unsafe { std::slice::from_raw_parts_mut(self.dib_bits, byte_len) };
+        CatRenderer::write_bgra_premultiplied(pixmap, dst);
+        true
+    }
+
+    /// Blits the cached DIB into `dst_dc` (used in `WM_PAINT` and `WM_PRINTCLIENT`).
+    pub fn blit_to(&self, dst_dc: HDC) {
+        if self.mem_dc.0.is_null() || self.dib_bits.is_null() || self.width <= 0 || self.height <= 0
+        {
+            return;
+        }
+        unsafe {
+            let _ = BitBlt(
+                dst_dc,
+                0,
+                0,
+                self.width,
+                self.height,
+                self.mem_dc,
+                0,
+                0,
+                SRCCOPY,
+            );
+        }
     }
 
     pub fn reset_failures(&mut self) {

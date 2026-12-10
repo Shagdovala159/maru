@@ -11,10 +11,11 @@ pub use pose_key::RenderedPoseKey;
 pub use spring::{Spring1D, Spring2D, substep_params};
 
 use cat_input_state::{InputState, MouseButton};
-use cat_renderer::{CatPose, FloatingPill, Particle, ParticleKind};
+use cat_renderer::{CatPose, FloatingPill, Particle, ParticleKind, TabletStrokePoint};
 use cat_rig::{
-    CANVAS_HEIGHT, CANVAS_WIDTH, DeskHandedness, KeyboardLayout, PhysicalKey, Vec2, eval_cubic,
-    smooth01,
+    CANVAS_HEIGHT, CANVAS_WIDTH, DeskHandedness, GamepadBoard, GamepadMode, GamepadPose,
+    KeyboardLayout, PhysicalKey, STYLUS_BARREL_GRIP_DISTANCE, STYLUS_BASE_ANGLE_LEFT_HANDED,
+    STYLUS_BASE_ANGLE_RIGHT_HANDED, TabletMode, Vec2, eval_cubic, smooth01, tablet_quad_point,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -114,6 +115,16 @@ pub struct CatPhysics {
     pub scroll_glow: f32,
     pub scroll_paw_offset: Spring1D,
     last_scroll_time: f64,
+
+    // Pen Tablet & stylus (Phase 5)
+    pub tablet_active: bool,
+    pub tablet_nib: Spring2D,
+    pub tablet_pen_press: Spring1D,
+    pub tablet_pen_tilt: Spring1D,
+    pub tablet_trail: Vec<TabletStrokePoint>,
+
+    // Gamepad & 3-coil helical tail (Phase 5)
+    pub gamepad: GamepadPose,
 
     // Behavioral intensities & timers
     pub hunt_intensity: Spring1D,
@@ -249,6 +260,14 @@ impl CatPhysics {
             scroll_glow: 0.0,
             scroll_paw_offset: Spring1D::new(0.0),
             last_scroll_time: -100.0,
+
+            tablet_active: false,
+            tablet_nib: Spring2D::new(tablet_quad_point(0.58, 0.50, handedness)),
+            tablet_pen_press: Spring1D::new(0.0),
+            tablet_pen_tilt: Spring1D::new(0.0),
+            tablet_trail: Vec::with_capacity(28),
+
+            gamepad: GamepadPose::default(),
 
             hunt_intensity: Spring1D::new(0.0),
             anger_intensity: Spring1D::new(0.0),
@@ -732,6 +751,7 @@ impl CatPhysics {
         let last_any = input
             .last_key_activity_time
             .max(input.last_mouse_move_time)
+            .max(input.last_gamepad_activity_time)
             .max(self.last_pet_time)
             .max(self.last_scroll_time);
         let idle_sec = if !cfg.always_hunt && last_any > -50.0 {
@@ -1076,6 +1096,82 @@ impl CatPhysics {
             right_key = self.recent_right_key;
         }
 
+        // 6b. Phase 5 Peripherals: Pen Tablet (nib + ink trail) & Gamepad (floating controller)
+        let gamepad_layout = if !self.password_focused
+            && cfg.gamepad_mode != GamepadMode::Off
+            && input.is_gamepad_recent(now)
+        {
+            cfg.gamepad_mode
+                .resolved_layout(input.gamepad_detected_layout)
+        } else {
+            None
+        };
+        self.gamepad.update(input.gamepad_input, gamepad_layout, dt);
+
+        self.tablet_active = !self.gamepad.active
+            && match cfg.tablet_mode {
+                TabletMode::AlwaysOn => true,
+                TabletMode::Auto => input.is_tablet_recent(now),
+                TabletMode::Off => false,
+            };
+
+        if self.tablet_active {
+            let flip_sign = if cfg.flip_horizontal { -1.0 } else { 1.0 };
+            let mapped_nx = match cfg.handedness {
+                DeskHandedness::RightHanded => 1.0 - input.cursor_norm.x,
+                DeskHandedness::LeftHanded => input.cursor_norm.x,
+            };
+            let nib_target = tablet_quad_point(
+                0.25 + mapped_nx * 0.64,
+                0.16 + input.cursor_norm.y * 0.68,
+                cfg.handedness,
+            );
+            self.tablet_nib.set_target(nib_target);
+            self.tablet_nib.step(dt, 240.0, 20.0);
+            self.tablet_pen_press.target = if input.left_mouse_down { 0.88 } else { 0.0 };
+            self.tablet_pen_press.step(dt, 360.0, 22.0);
+            self.tablet_pen_tilt.target =
+                (input.mouse_velocity.x * 0.00018 * flip_sign).clamp(-0.22, 0.22);
+            self.tablet_pen_tilt.step(dt, 120.0, 14.0);
+
+            if self.tablet_pen_press.value > 0.15 {
+                let nib = self.tablet_nib.point();
+                let should_push = self
+                    .tablet_trail
+                    .last()
+                    .is_none_or(|prev| prev.point.distance(nib) > 1.8);
+                if should_push {
+                    if self.tablet_trail.len() >= 28 {
+                        self.tablet_trail.remove(0);
+                    }
+                    self.tablet_trail.push(TabletStrokePoint {
+                        point: nib,
+                        age: 0.0,
+                    });
+                }
+            }
+        } else {
+            self.tablet_pen_press.target = 0.0;
+            self.tablet_pen_press.step(dt, 300.0, 22.0);
+        }
+        self.tablet_trail.retain_mut(|pt| {
+            pt.age += dt;
+            pt.age < 0.72
+        });
+
+        let stylus_grip_target = {
+            let base_ang = match cfg.handedness {
+                DeskHandedness::RightHanded => STYLUS_BASE_ANGLE_RIGHT_HANDED,
+                DeskHandedness::LeftHanded => STYLUS_BASE_ANGLE_LEFT_HANDED,
+            };
+            let ang = base_ang + self.tablet_pen_tilt.value;
+            let nib = self.tablet_nib.point();
+            Vec2::new(
+                nib.x + ang.cos() * STYLUS_BARREL_GRIP_DISTANCE,
+                nib.y + ang.sin() * STYLUS_BARREL_GRIP_DISTANCE,
+            )
+        };
+
         if scruff > 0.24 {
             let scruff_s = smooth01(scruff);
             let lift_seat_y = seat.y - scruff_s * 44.0;
@@ -1095,6 +1191,30 @@ impl CatPhysics {
             self.hind_foot_active.target = 0.0;
             self.left_paw_active = true;
             self.right_paw_active = true;
+            self.left_paw_on_mouse = false;
+            self.right_paw_on_mouse = false;
+            self.left_tuck_paw.target = 0.0;
+            self.right_tuck_paw.target = 0.0;
+        } else if self.gamepad.active && dizzy <= 0.35 && lie <= 0.45 {
+            let board = GamepadBoard::new(&self.gamepad, self.time, seat.x);
+            self.left_paw.set_target(board.paw_pos(
+                &self.gamepad,
+                true,
+                self.gamepad.left_lift,
+                seat.x,
+                seat.y,
+            ));
+            self.right_paw.set_target(board.paw_pos(
+                &self.gamepad,
+                false,
+                self.gamepad.right_lift,
+                seat.x,
+                seat.y,
+            ));
+            self.hind_foot.set_target(cfg.handedness.hind_foot_rest());
+            self.hind_foot_active.target = 0.0;
+            self.left_paw_active = self.gamepad.left_lift > 0.08;
+            self.right_paw_active = self.gamepad.right_lift > 0.08;
             self.left_paw_on_mouse = false;
             self.right_paw_on_mouse = false;
             self.left_tuck_paw.target = 0.0;
@@ -1128,10 +1248,14 @@ impl CatPhysics {
                 self.left_paw_active = true;
                 self.left_paw_on_mouse = false;
             } else if left_mouse {
-                self.left_paw.set_target(Vec2::new(
-                    live_mouse.x + 2.0,
-                    live_mouse.y - 3.0 + self.scroll_paw_offset.value,
-                ));
+                if self.tablet_active {
+                    self.left_paw.set_target(stylus_grip_target);
+                } else {
+                    self.left_paw.set_target(Vec2::new(
+                        live_mouse.x + 2.0,
+                        live_mouse.y - 3.0 + self.scroll_paw_offset.value,
+                    ));
+                }
                 self.left_paw_active = false;
                 self.left_paw_on_mouse = true;
             } else {
@@ -1150,10 +1274,14 @@ impl CatPhysics {
                 self.right_paw_active = true;
                 self.right_paw_on_mouse = false;
             } else if right_mouse {
-                self.right_paw.set_target(Vec2::new(
-                    live_mouse.x - 2.0,
-                    live_mouse.y - 3.0 + self.scroll_paw_offset.value,
-                ));
+                if self.tablet_active {
+                    self.right_paw.set_target(stylus_grip_target);
+                } else {
+                    self.right_paw.set_target(Vec2::new(
+                        live_mouse.x - 2.0,
+                        live_mouse.y - 3.0 + self.scroll_paw_offset.value,
+                    ));
+                }
                 self.right_paw_active = false;
                 self.right_paw_on_mouse = true;
             } else {
@@ -1356,7 +1484,13 @@ impl CatPhysics {
             (0.0, 0.0)
         };
 
-        let (look_x, look_y) = if let Some(typed_pt) = self.last_typed_point
+        let (look_x, look_y) = if self.gamepad.active {
+            (
+                (self.gamepad.x * 0.72 + self.gamepad.recoil_x * self.gamepad.recoil * 0.16)
+                    .clamp(-0.9, 0.9),
+                (0.28 + self.gamepad.y * 0.42).clamp(-0.4, 0.92),
+            )
+        } else if let Some(typed_pt) = self.last_typed_point
             && typing_recently
             && !mouse_moved_recently
         {
@@ -1642,6 +1776,14 @@ impl CatPhysics {
             scroll_glow: self.scroll_glow,
             scroll_paw_offset: self.scroll_paw_offset.value,
 
+            tablet_active: self.tablet_active,
+            tablet_nib: self.tablet_nib.point(),
+            tablet_pen_press: self.tablet_pen_press.value.clamp(0.0, 1.0),
+            tablet_pen_tilt: self.tablet_pen_tilt.value,
+            tablet_trail: self.tablet_trail.clone(),
+
+            gamepad: self.gamepad,
+
             key_glows: self.key_glows.clone(),
             marquee_enabled: cfg.marquee_enabled,
             marquee_phase: self.marquee_phase,
@@ -1681,6 +1823,8 @@ impl CatPhysics {
             || !self.key_glows.is_empty()
             || !self.pills.is_empty()
             || !self.particles.is_empty()
+            || !self.tablet_trail.is_empty()
+            || self.gamepad.active
             || (now - input.last_key_activity_time < 1.5)
             || (now - input.last_mouse_move_time < 1.5)
             || (now - input.last_mouse_click_time < 1.5)

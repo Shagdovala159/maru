@@ -1,5 +1,12 @@
-use cat_rig::{DeskHandedness, PhysicalKey, Vec2};
+use cat_rig::{DeskHandedness, GamepadPose, PhysicalKey, Vec2};
 use std::collections::HashMap;
+
+/// Single decaying ink stroke sample drawn on Maru's 2.5D Pen Tablet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TabletStrokePoint {
+    pub point: Vec2,
+    pub age: f32,
+}
 
 #[derive(Debug, Clone)]
 pub struct FloatingPill {
@@ -109,6 +116,16 @@ pub struct CatPose {
     pub scroll_glow: f32,
     pub scroll_paw_offset: f32,
 
+    // Pen Tablet & stylus (Phase 5)
+    pub tablet_active: bool,
+    pub tablet_nib: Vec2,
+    pub tablet_pen_press: f32,
+    pub tablet_pen_tilt: f32,
+    pub tablet_trail: Vec<TabletStrokePoint>,
+
+    // Gamepad & 3-coil helical tail (Phase 5)
+    pub gamepad: GamepadPose,
+
     // Keyboard lighting & marquee
     pub key_glows: HashMap<PhysicalKey, f32>,
     pub marquee_enabled: bool,
@@ -183,6 +200,12 @@ impl Default for CatPose {
             scroll_wheel_phase: 0.0,
             scroll_glow: 0.0,
             scroll_paw_offset: 0.0,
+            tablet_active: false,
+            tablet_nib: Vec2::new(60.0, 261.0),
+            tablet_pen_press: 0.0,
+            tablet_pen_tilt: 0.0,
+            tablet_trail: Vec::new(),
+            gamepad: GamepadPose::default(),
             key_glows: HashMap::new(),
             marquee_enabled: false,
             marquee_phase: 0.0,

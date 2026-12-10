@@ -7,22 +7,26 @@
 //!   silent recovery on Win+L/sleep/display-change (Red-Line #8)
 //! - Anti-starvation event loop capping `PeekMessageW` at 10 ms (Red-Line #4)
 
-use crate::config::AppConfig;
+use crate::autostart;
+use crate::config::{AppConfig, ObsCaptureMode};
 use crate::dib::LayeredSurface;
 use crate::dpi::{
     clamp_origin_to_monitor_work_area, default_window_origin, enable_best_dpi_awareness,
 };
+use crate::gamepad::WinGamepadEngine;
 use crate::input::{
     WM_HOOK_KEY_EVENT, WinInputEngine, is_current_process_elevated,
     is_foreground_elevated_or_protected, now_seconds, relaunch_self_elevated,
 };
+use crate::music::MusicWatcher;
+use crate::password::PasswordFocusWatcher;
 use crate::tray::{MenuCommand, TrayHost, WM_TRAYICON, show_context_menu};
 use cat_audio::{PurrMode, SwitchProfile};
 use cat_character::{CatCharacterSpec, DeskTheme};
 use cat_input_state::{InputEvent, InputState};
 use cat_physics::{RenderedPoseKey, WindowBounds};
 use cat_renderer::{CatHitZone, CatPose, CatRenderer};
-use cat_rig::{CANVAS_HEIGHT, CANVAS_WIDTH, DeskHandedness, Vec2};
+use cat_rig::{CANVAS_HEIGHT, CANVAS_WIDTH, DeskHandedness, GamepadMode, TabletMode, Vec2};
 use std::cell::RefCell;
 use tiny_skia::Pixmap;
 use windows::Win32::Foundation::{
@@ -30,7 +34,8 @@ use windows::Win32::Foundation::{
     LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, PtInRect,
+    BeginPaint, EndPaint, GetDC, GetMonitorInfoW, HDC, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromWindow, PAINTSTRUCT, PtInRect, ReleaseDC,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{
@@ -39,6 +44,7 @@ use windows::Win32::System::RemoteDesktop::{
 use windows::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON, MK_RBUTTON};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetCapture, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey,
     ReleaseCapture, SetCapture, UnregisterHotKey, VK_MENU,
@@ -48,23 +54,28 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EVENT_SYSTEM_FOREGROUND, FindWindowW, GIDC_REMOVAL, GW_HWNDPREV, GWL_EXSTYLE,
     GetClassNameW, GetClientRect, GetCursorPos, GetDesktopWindow, GetForegroundWindow,
     GetShellWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, HTCLIENT,
-    HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IsIconic, IsWindow, IsWindowVisible,
-    KillTimer, LWA_ALPHA, LoadCursorW, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE,
+    HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IsIconic, IsWindow,
+    IsWindowVisible, KillTimer, LWA_ALPHA, LoadCursorW, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE,
     MsgWaitForMultipleObjectsEx, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PM_REMOVE,
     PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassExW,
-    RegisterWindowMessageW, SC_KEYMENU, SM_CXDRAG, SM_CYDRAG, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER,
-    SetCursor, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CANCELMODE,
-    WM_CAPTURECHANGED, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    RegisterWindowMessageW, SC_KEYMENU, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING,
+    SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED,
+    WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND,
     WM_HOTKEY, WM_INPUT, WM_INPUT_DEVICE_CHANGE, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SYSCOMMAND, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCOMMAND, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_THICKFRAME,
     WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT,
     WTS_SESSION_LOCK, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK,
 };
 use windows::core::PCWSTR;
+
+const WM_PRINTCLIENT_MSG: u32 = 0x0318;
 
 const OVERLAY_CLASS_NAME: &str = "MaruDesktopOverlayClass";
 const TRAY_OWNER_CLASS_NAME: &str = "MaruDesktopTrayOwnerClass";
@@ -88,6 +99,7 @@ pub struct SettingsPollResult {
     pub config_changed: bool,
     pub scale_changed: bool,
     pub topmost_changed: bool,
+    pub obs_changed: bool,
     pub reset_position: bool,
     pub is_open: bool,
 }
@@ -115,6 +127,8 @@ pub trait OverlayDelegate {
     fn on_hover_point(&mut self, canvas_pt: Option<Vec2>, cfg: &AppConfig);
     fn on_config_changed(&mut self, cfg: &AppConfig);
     fn on_visibility_changed(&mut self, _visible: bool) {}
+    fn on_password_focus(&mut self, _focused: bool) {}
+    fn on_music_state(&mut self, _playing: bool) {}
     fn on_open_settings(&mut self, _cfg: &mut AppConfig) {}
     fn on_preview_switch(&mut self) {}
     fn poll_settings(&mut self, _cfg: &mut AppConfig, _now: f64) -> SettingsPollResult {
@@ -138,7 +152,7 @@ pub trait OverlayDelegate {
     ) -> f64;
     fn pose_key(&self, width: u32, height: u32, cfg: &AppConfig) -> RenderedPoseKey;
     fn stats_summary(&self) -> (u64, u64);
-    fn render_frame(&mut self, cfg: &AppConfig, pixmap: &mut Pixmap);
+    fn render_frame(&mut self, cfg: &AppConfig, green_screen: bool, pixmap: &mut Pixmap);
     fn on_shutdown(&mut self);
 }
 
@@ -146,15 +160,25 @@ struct HostState {
     delegate: Box<dyn OverlayDelegate>,
     cfg: AppConfig,
     input: WinInputEngine,
+    gamepad: WinGamepadEngine,
+    password_watcher: PasswordFocusWatcher,
+    music_watcher: MusicWatcher,
     surface: LayeredSurface,
     pixmap: Option<Pixmap>,
     tray: TrayHost,
 
+    h_inst: HINSTANCE,
+    overlay_class_w: Vec<u16>,
     hwnd: HWND,
     menu_owner_hwnd: HWND,
     msg_taskbar_created: u32,
     session_notify_registered: bool,
     foreground_hook: HWINEVENTHOOK,
+    is_recreating_hwnd: bool,
+    obs_green_screen_active: bool,
+    obs_offscreen_parked: bool,
+    last_password_focused: bool,
+    last_music_playing: bool,
 
     is_visible: bool,
     hidden_by_fullscreen: bool,
@@ -296,6 +320,9 @@ impl HostState {
     }
 
     fn set_click_through(&self, transparent: bool) {
+        if self.obs_green_screen_active {
+            return;
+        }
         unsafe {
             let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
             let is_trans = (ex & (WS_EX_TRANSPARENT.0 as isize)) != 0;
@@ -314,6 +341,7 @@ impl HostState {
         if self.hwnd.0.is_null()
             || !self.is_visible
             || self.hidden_by_fullscreen
+            || self.obs_offscreen_parked
             || !self.cfg.always_on_top
         {
             return;
@@ -331,8 +359,276 @@ impl HostState {
         }
     }
 
+    fn sync_password_focus(&mut self) {
+        let pw = self.cfg.password_privacy && self.password_watcher.is_password_focused();
+        self.input.state.suppress_stats = pw;
+        if pw != self.last_password_focused {
+            self.last_password_focused = pw;
+            self.delegate.on_password_focus(pw);
+            self.force_redraw = true;
+        }
+    }
+
+    fn green_screen_styles(&self) -> (WINDOW_STYLE, WINDOW_EX_STYLE) {
+        let style = WINDOW_STYLE(WS_OVERLAPPEDWINDOW.0 & !(WS_MAXIMIZEBOX.0 | WS_THICKFRAME.0));
+        let mut ex = WS_EX_APPWINDOW;
+        if self.cfg.always_on_top {
+            ex |= WS_EX_TOPMOST;
+        }
+        (style, ex)
+    }
+
+    fn outer_size_for_client(
+        &self,
+        client_w: i32,
+        client_h: i32,
+        green_screen: bool,
+    ) -> (i32, i32) {
+        if !green_screen {
+            return (client_w, client_h);
+        }
+        let (style, ex) = self.green_screen_styles();
+        let dpi = if !self.hwnd.0.is_null() {
+            unsafe { GetDpiForWindow(self.hwnd).max(96) }
+        } else {
+            96
+        };
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: client_w,
+            bottom: client_h,
+        };
+        unsafe {
+            let _ = AdjustWindowRectExForDpi(&mut rc, style, false, ex, dpi);
+        }
+        (
+            (rc.right - rc.left).max(client_w),
+            (rc.bottom - rc.top).max(client_h),
+        )
+    }
+
+    fn create_cat_window(
+        &self,
+        x: i32,
+        y: i32,
+        client_w: i32,
+        client_h: i32,
+        mode: ObsCaptureMode,
+    ) -> Option<HWND> {
+        let green = mode == ObsCaptureMode::GreenScreen;
+        let (style, ex_style, title, win_w, win_h) = if green {
+            let (s, ex) = self.green_screen_styles();
+            let (ow, oh) = self.outer_size_for_client(client_w, client_h, true);
+            (s, ex, "Maru Desktop (OBS Green Screen)", ow, oh)
+        } else {
+            let mut ex = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+            if mode == ObsCaptureMode::Off {
+                ex |= WS_EX_TOOLWINDOW;
+            }
+            if self.cfg.always_on_top
+                && !(mode == ObsCaptureMode::Transparent && self.cfg.obs_hide_desktop)
+            {
+                ex |= WS_EX_TOPMOST;
+            }
+            (WS_POPUP, ex, "Maru Desktop", client_w, client_h)
+        };
+        let title_w = wide_null(title);
+        unsafe {
+            CreateWindowExW(
+                ex_style,
+                PCWSTR(self.overlay_class_w.as_ptr()),
+                PCWSTR(title_w.as_ptr()),
+                style,
+                x,
+                y,
+                win_w,
+                win_h,
+                HWND::default(),
+                None,
+                self.h_inst,
+                None,
+            )
+            .ok()
+        }
+    }
+
+    /// Recreates the main HWND when entering or leaving OBS Green Screen mode (Red-Line #6:
+    /// never toggle `WS_EX_LAYERED` off in-place on an existing layered HWND).
+    fn recreate_cat_window(&mut self) -> bool {
+        let (client_w, client_h) = self.canvas_size_px();
+        let (raw_x, raw_y) = if !self.obs_offscreen_parked && !self.hwnd.0.is_null() {
+            let r = self.window_rect();
+            (r.left, r.top)
+        } else if let (Some(px), Some(py)) = (self.cfg.pos_x, self.cfg.pos_y) {
+            (px, py)
+        } else {
+            default_window_origin(client_w, client_h)
+        };
+        let (x, y) = clamp_origin_to_monitor_work_area(raw_x, raw_y, client_w, client_h);
+        let mode = self.cfg.obs_capture_mode;
+
+        let Some(new_hwnd) = self.create_cat_window(x, y, client_w, client_h, mode) else {
+            return false;
+        };
+
+        let old_hwnd = self.hwnd;
+        self.is_recreating_hwnd = true;
+        self.hwnd = new_hwnd;
+        self.obs_green_screen_active = mode == ObsCaptureMode::GreenScreen;
+        self.obs_offscreen_parked = false;
+        self.is_dragging = false;
+        self.drag_mouse_button = 0;
+        self.r_button_down = false;
+        self.delegate.on_drag_state(false, 0.0, 0.0);
+
+        unsafe {
+            if !old_hwnd.0.is_null() && IsWindow(old_hwnd).as_bool() {
+                let _ = KillTimer(old_hwnd, TIMER_RENDER_ID);
+                if self.session_notify_registered {
+                    let _ = WTSUnRegisterSessionNotification(old_hwnd);
+                    self.session_notify_registered = false;
+                }
+                let _ = DestroyWindow(old_hwnd);
+            }
+        }
+        self.is_recreating_hwnd = false;
+
+        self.surface.destroy();
+        self.surface.reset_failures();
+        self.last_rendered_key = None;
+        self.force_redraw = true;
+
+        self.input.register_raw_input(new_hwnd);
+        self.gamepad.register_raw_input(new_hwnd);
+        self.input.install_keyboard_hook(new_hwnd, false);
+        self.session_notify_registered =
+            unsafe { WTSRegisterSessionNotification(new_hwnd, NOTIFY_FOR_THIS_SESSION).is_ok() };
+
+        self.tick_and_render();
+        unsafe {
+            if self.is_visible {
+                let cmd = if self.obs_green_screen_active {
+                    SW_SHOW
+                } else {
+                    SW_SHOWNOACTIVATE
+                };
+                let _ = ShowWindow(new_hwnd, cmd);
+            }
+        }
+        true
+    }
+
+    /// Synchronizes Win32 window styles, off-screen parking, or fresh HWND recreation for OBS modes.
+    fn apply_obs_mode(&mut self) {
+        if self.hwnd.0.is_null() {
+            return;
+        }
+        let mode = self.cfg.obs_capture_mode;
+        let want_green = mode == ObsCaptureMode::GreenScreen;
+
+        if want_green != self.obs_green_screen_active {
+            let _ = self.recreate_cat_window();
+            if !self.obs_green_screen_active
+                && mode == ObsCaptureMode::Transparent
+                && self.cfg.obs_hide_desktop
+            {
+                self.park_offscreen_for_obs();
+            }
+            return;
+        }
+
+        if want_green {
+            self.force_redraw = true;
+            return;
+        }
+
+        // Layered window (`Off` vs `Transparent`): toggle `WS_EX_TOOLWINDOW` so OBS WGC sees Maru.
+        unsafe {
+            let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let want_tool = mode == ObsCaptureMode::Off;
+            let next = if want_tool {
+                ex | (WS_EX_TOOLWINDOW.0 as isize)
+            } else {
+                ex & !(WS_EX_TOOLWINDOW.0 as isize)
+            };
+            if next != ex {
+                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, next);
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND::default(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+        }
+
+        if mode == ObsCaptureMode::Transparent && self.cfg.obs_hide_desktop {
+            self.park_offscreen_for_obs();
+        } else if self.obs_offscreen_parked {
+            self.obs_offscreen_parked = false;
+            self.apply_scale_and_position(false, false);
+        }
+        self.force_redraw = true;
+    }
+
+    fn park_offscreen_for_obs(&mut self) {
+        if !self.obs_offscreen_parked && !self.hwnd.0.is_null() {
+            let wr = self.window_rect();
+            self.cfg.pos_x = Some(wr.left);
+            self.cfg.pos_y = Some(wr.top);
+            self.cfg.save();
+        }
+        unsafe {
+            let park_x =
+                GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) - 1;
+            let park_y =
+                GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN) - 1;
+            let _ = SetWindowPos(
+                self.hwnd,
+                HWND_BOTTOM,
+                park_x,
+                park_y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+        self.obs_offscreen_parked = true;
+        self.force_redraw = true;
+    }
+
     fn apply_scale_and_position(&mut self, anchor_bottom_center: bool, persist: bool) {
-        let (new_w, new_h) = self.canvas_size_px();
+        let (client_w, client_h) = self.canvas_size_px();
+        let (new_w, new_h) =
+            self.outer_size_for_client(client_w, client_h, self.obs_green_screen_active);
+
+        if self.obs_offscreen_parked {
+            unsafe {
+                let park_x =
+                    GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) - 1;
+                let park_y =
+                    GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN) - 1;
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND_BOTTOM,
+                    park_x,
+                    park_y,
+                    new_w,
+                    new_h,
+                    SWP_NOACTIVATE,
+                );
+            }
+            self.force_redraw = true;
+            if persist {
+                self.cfg.save();
+            }
+            return;
+        }
+
         let (mut x, mut y) = if anchor_bottom_center && !self.hwnd.0.is_null() {
             let r = self.window_rect();
             let old_mid_x = (r.left + r.right) / 2;
@@ -402,6 +698,7 @@ impl HostState {
             self.event_buf = evs;
         }
         self.input.register_raw_input(self.hwnd);
+        self.gamepad.register_raw_input(self.hwnd);
         self.input.install_keyboard_hook(self.hwnd, true);
         self.input.state.last_mouse_move_time = now;
         self.surface.destroy();
@@ -583,8 +880,68 @@ impl HostState {
             MenuCommand::AudioPurrOff => self.set_purr_mode(PurrMode::Off),
             MenuCommand::AudioPurrPetOrSleep => self.set_purr_mode(PurrMode::PetOrSleep),
             MenuCommand::AudioPurrAmbient => self.set_purr_mode(PurrMode::Ambient),
+            MenuCommand::TogglePasswordPrivacy => {
+                self.cfg.password_privacy = !self.cfg.password_privacy;
+                self.password_watcher.set_enabled(self.cfg.password_privacy);
+                self.cfg.save();
+                self.delegate.on_config_changed(&self.cfg);
+                self.sync_password_focus();
+            }
+            MenuCommand::ToggleAutoHeadphones => {
+                self.cfg.auto_headphones_on_music = !self.cfg.auto_headphones_on_music;
+                self.music_watcher
+                    .set_enabled(self.cfg.auto_headphones_on_music);
+                if !self.cfg.auto_headphones_on_music {
+                    self.last_music_playing = false;
+                    self.delegate.on_music_state(false);
+                }
+                self.cfg.save();
+                self.delegate.on_config_changed(&self.cfg);
+                self.force_redraw = true;
+            }
+            MenuCommand::TabletAuto => self.set_tablet_mode(TabletMode::Auto),
+            MenuCommand::TabletOn => self.set_tablet_mode(TabletMode::AlwaysOn),
+            MenuCommand::TabletOff => self.set_tablet_mode(TabletMode::Off),
+            MenuCommand::GamepadAuto => self.set_gamepad_mode(GamepadMode::Auto),
+            MenuCommand::GamepadXbox => self.set_gamepad_mode(GamepadMode::Xbox),
+            MenuCommand::GamepadPlayStation => self.set_gamepad_mode(GamepadMode::PlayStation),
+            MenuCommand::GamepadSwitchPro => self.set_gamepad_mode(GamepadMode::SwitchPro),
+            MenuCommand::GamepadOff => self.set_gamepad_mode(GamepadMode::Off),
+            MenuCommand::ObsOff => self.set_obs_capture_mode(ObsCaptureMode::Off),
+            MenuCommand::ObsTransparent => self.set_obs_capture_mode(ObsCaptureMode::Transparent),
+            MenuCommand::ObsGreenScreen => self.set_obs_capture_mode(ObsCaptureMode::GreenScreen),
+            MenuCommand::ToggleObsHideDesktop => {
+                self.cfg.obs_hide_desktop = !self.cfg.obs_hide_desktop;
+                self.cfg.save();
+                self.apply_obs_mode();
+            }
+            MenuCommand::ToggleStartWithWindows => {
+                let next = !autostart::is_autostart_enabled();
+                let _ = autostart::set_autostart_enabled(next);
+            }
             MenuCommand::Quit => self.request_quit(),
         }
+    }
+
+    fn set_tablet_mode(&mut self, mode: TabletMode) {
+        self.cfg.tablet_mode = mode;
+        self.cfg.save();
+        self.delegate.on_config_changed(&self.cfg);
+        self.force_redraw = true;
+    }
+
+    fn set_gamepad_mode(&mut self, mode: GamepadMode) {
+        self.cfg.gamepad_mode = mode;
+        self.cfg.save();
+        self.delegate.on_config_changed(&self.cfg);
+        self.force_redraw = true;
+    }
+
+    fn set_obs_capture_mode(&mut self, mode: ObsCaptureMode) {
+        self.cfg.obs_capture_mode = mode;
+        self.cfg.save();
+        self.delegate.on_config_changed(&self.cfg);
+        self.apply_obs_mode();
     }
 
     fn set_switch_profile(&mut self, profile: SwitchProfile) {
@@ -605,6 +962,9 @@ impl HostState {
     fn poll_settings_studio(&mut self) -> bool {
         let now = now_seconds();
         let sync = self.delegate.poll_settings(&mut self.cfg, now);
+        if sync.obs_changed {
+            self.apply_obs_mode();
+        }
         if sync.reset_position {
             self.cfg.pos_x = None;
             self.cfg.pos_y = None;
@@ -615,6 +975,10 @@ impl HostState {
             self.apply_scale_and_position(false, false);
         }
         if sync.config_changed {
+            self.password_watcher.set_enabled(self.cfg.password_privacy);
+            self.music_watcher
+                .set_enabled(self.cfg.auto_headphones_on_music);
+            self.sync_password_focus();
             self.delegate.on_config_changed(&self.cfg);
             self.force_redraw = true;
         }
@@ -697,9 +1061,19 @@ impl HostState {
         let dt = ((now - self.last_tick_time) as f32).clamp(0.001, 0.12);
         self.last_tick_time = now;
 
-        // 1. Poll 3-layer input engine (hook delay queue, cursor 2D, raw delta, HKL async)
+        // 0. Password Privacy Guard (Red-Line #9): sync before processing any key edges.
+        self.sync_password_focus();
+
+        // 1. Poll 3-layer input engine, external pen tablet presence, and XInput/HID gamepads
         self.event_buf.clear();
         self.input.poll_frame(dt, now, &mut self.event_buf);
+        self.input.refresh_tablet_presence(now);
+        let gp = self
+            .gamepad
+            .poll(now, self.cfg.gamepad_mode != GamepadMode::Off);
+        self.input
+            .state
+            .set_gamepad_state(gp.connected, gp.layout, gp.input, now);
         if !self.event_buf.is_empty() {
             let evs = std::mem::take(&mut self.event_buf);
             self.delegate
@@ -709,15 +1083,35 @@ impl HostState {
 
         // 2. Step physics with exact multi-monitor window bounds & global cursor
         let wr = self.window_rect();
-        let w = (wr.right - wr.left).max(1);
-        let h = (wr.bottom - wr.top).max(1);
+        let (w, h) = if self.obs_green_screen_active {
+            let mut cr = RECT::default();
+            unsafe {
+                let _ = GetClientRect(self.hwnd, &mut cr);
+            }
+            ((cr.right - cr.left).max(1), (cr.bottom - cr.top).max(1))
+        } else {
+            ((wr.right - wr.left).max(1), (wr.bottom - wr.top).max(1))
+        };
         let mut cur = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut cur);
         }
+        // When parked off-screen for OBS Transparent hide-on-desktop, keep eye tracking anchored
+        // to Maru's persisted desktop coordinates so gaze stays natural!
+        let (bounds_left, bounds_top) = if self.obs_offscreen_parked {
+            match (self.cfg.pos_x, self.cfg.pos_y) {
+                (Some(px), Some(py)) => (px as f32, py as f32),
+                _ => {
+                    let (dx, dy) = default_window_origin(w, h);
+                    (dx as f32, dy as f32)
+                }
+            }
+        } else {
+            (wr.left as f32, wr.top as f32)
+        };
         let bounds = WindowBounds {
-            left: wr.left as f32,
-            top: wr.top as f32,
+            left: bounds_left,
+            top: bounds_top,
             width: w as f32,
             height: h as f32,
         };
@@ -731,7 +1125,7 @@ impl HostState {
         );
 
         // 3. Geometric click-through + petting + tail hover avoidance
-        if !self.is_dragging {
+        if !self.is_dragging && !self.obs_offscreen_parked {
             let alt_held = unsafe { (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 };
             let hold_clickable = self.r_button_down || self.pending_menu_after_alt;
 
@@ -820,11 +1214,26 @@ impl HostState {
             self.pixmap = Pixmap::new(w as u32, h as u32);
         }
         if let Some(mut pm) = self.pixmap.take() {
-            self.delegate.render_frame(&self.cfg, &mut pm);
-            if self
-                .surface
-                .present_layered(self.hwnd, wr.left, wr.top, &pm)
-            {
+            let green = self.obs_green_screen_active;
+            self.delegate.render_frame(&self.cfg, green, &mut pm);
+            let presented = if green {
+                if self.surface.update_opaque_dib(&pm) {
+                    unsafe {
+                        let hdc = GetDC(self.hwnd);
+                        if !hdc.0.is_null() {
+                            self.surface.blit_to(hdc);
+                            let _ = ReleaseDC(self.hwnd, hdc);
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                self.surface
+                    .present_layered(self.hwnd, wr.left, wr.top, &pm)
+            };
+            if presented {
                 self.last_rendered_key = Some(cur_key);
                 self.last_render_time = now;
                 self.force_redraw = false;
@@ -863,10 +1272,25 @@ impl HostState {
             return;
         }
 
+        // Sync Music Headphones watcher (SMTC + WASAPI peak + fallback music-players.json)
+        self.password_watcher.set_enabled(self.cfg.password_privacy);
+        self.music_watcher
+            .set_enabled(self.cfg.auto_headphones_on_music);
+        let music_playing =
+            self.cfg.auto_headphones_on_music && self.music_watcher.is_music_playing();
+        if music_playing != self.last_music_playing {
+            self.last_music_playing = music_playing;
+            self.delegate.on_music_state(music_playing);
+            self.force_redraw = true;
+        }
+
         let fullscreen_fg = is_foreground_fullscreen(self.hwnd);
 
-        // Fullscreen auto-hide
-        if self.is_visible && self.cfg.auto_hide_fullscreen {
+        // Fullscreen auto-hide (never hide Maru mid-stream when an OBS capture mode is active!)
+        if self.is_visible
+            && self.cfg.auto_hide_fullscreen
+            && self.cfg.obs_capture_mode == ObsCaptureMode::Off
+        {
             if fullscreen_fg && !self.hidden_by_fullscreen {
                 self.hidden_by_fullscreen = true;
                 self.delegate.on_visibility_changed(false);
@@ -961,7 +1385,22 @@ unsafe extern "system" fn wnd_proc(
         }
 
         match msg {
+            WM_ERASEBKGND if hwnd == host.hwnd && host.obs_green_screen_active => Some(LRESULT(1)),
+            WM_PAINT if hwnd == host.hwnd && host.obs_green_screen_active => {
+                unsafe {
+                    let mut ps = PAINTSTRUCT::default();
+                    let hdc = BeginPaint(hwnd, &mut ps);
+                    host.surface.blit_to(hdc);
+                    let _ = EndPaint(hwnd, &ps);
+                }
+                Some(LRESULT(0))
+            }
+            WM_PRINTCLIENT_MSG if hwnd == host.hwnd && host.obs_green_screen_active => {
+                host.surface.blit_to(HDC(w_param.0 as *mut _));
+                Some(LRESULT(1))
+            }
             WM_HOOK_KEY_EVENT => {
+                host.sync_password_focus();
                 let now = now_seconds();
                 host.event_buf.clear();
                 host.input.drain_hook_events(now, &mut host.event_buf);
@@ -975,10 +1414,11 @@ unsafe extern "system" fn wnd_proc(
                 Some(LRESULT(0))
             }
             WM_INPUT => {
+                host.sync_password_focus();
                 let now = now_seconds();
                 host.event_buf.clear();
                 host.input
-                    .handle_raw_input(l_param, now, &mut host.event_buf);
+                    .handle_raw_input(l_param, now, &mut host.gamepad, &mut host.event_buf);
                 if !host.event_buf.is_empty() {
                     let evs = std::mem::take(&mut host.event_buf);
                     host.delegate
@@ -989,7 +1429,10 @@ unsafe extern "system" fn wnd_proc(
                 None // Let DefWindowProcW clean up the raw input message
             }
             WM_INPUT_DEVICE_CHANGE => {
-                if w_param.0 as u32 == GIDC_REMOVAL {
+                let removed = w_param.0 as u32 == GIDC_REMOVAL;
+                host.gamepad
+                    .on_device_change(HANDLE(l_param.0 as *mut _), removed);
+                if removed {
                     let now = now_seconds();
                     host.event_buf.clear();
                     host.input.remove_keyboard_device(
@@ -1322,6 +1765,9 @@ unsafe extern "system" fn wnd_proc(
                 None
             }
             WM_DESTROY if hwnd == host.hwnd => {
+                if host.is_recreating_hwnd {
+                    return Some(LRESULT(0));
+                }
                 unsafe {
                     let _ = KillTimer(hwnd, TIMER_RENDER_ID);
                     if host.session_notify_registered {
@@ -1363,6 +1809,8 @@ pub struct RunOptions {
     pub takeover: bool,
     /// If true, opens the on-demand Settings & Recolor Studio immediately on startup (smoke test).
     pub open_settings_on_start: bool,
+    /// If true, starts in non-layered OBS Green Screen (`#00FF00`) mode without saving to `config.toml`.
+    pub obs_green_screen_on_start: bool,
 }
 
 /// Runs the native Windows transparent overlay event loop until exit.
@@ -1402,23 +1850,39 @@ pub fn run_overlay_app(delegate: Box<dyn OverlayDelegate>, opts: RunOptions) -> 
         }
     }
 
-    let cfg = AppConfig::load();
+    let mut cfg = AppConfig::load();
+    if opts.obs_green_screen_on_start {
+        cfg.obs_capture_mode = ObsCaptureMode::GreenScreen;
+    }
     let h_inst: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap_or_default().into() };
     let taskbar_w = wide_null("TaskbarCreated");
     let msg_taskbar_created = unsafe { RegisterWindowMessageW(PCWSTR(taskbar_w.as_ptr())) };
+    let pw_enabled = cfg.password_privacy;
+    let music_enabled = cfg.auto_headphones_on_music;
+    let init_green = cfg.obs_capture_mode == ObsCaptureMode::GreenScreen;
 
     let mut host = Box::new(HostState {
         delegate,
         cfg,
         input: WinInputEngine::new(),
+        gamepad: WinGamepadEngine::new(),
+        password_watcher: PasswordFocusWatcher::new(pw_enabled),
+        music_watcher: MusicWatcher::new(music_enabled),
         surface: LayeredSurface::new(),
         pixmap: None,
         tray: TrayHost::new(),
+        h_inst,
+        overlay_class_w: overlay_class_w.clone(),
         hwnd: HWND::default(),
         menu_owner_hwnd: HWND::default(),
         msg_taskbar_created,
         session_notify_registered: false,
         foreground_hook: HWINEVENTHOOK::default(),
+        is_recreating_hwnd: false,
+        obs_green_screen_active: init_green,
+        obs_offscreen_parked: false,
+        last_password_focused: false,
+        last_music_playing: false,
         is_visible: true,
         hidden_by_fullscreen: false,
         is_elevated: is_current_process_elevated(),
@@ -1516,25 +1980,9 @@ pub fn run_overlay_app(delegate: Box<dyn OverlayDelegate>, opts: RunOptions) -> 
         };
         let (init_x, init_y) = clamp_origin_to_monitor_work_area(raw_x, raw_y, init_w, init_h);
 
-        let mut ex_style = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW;
-        if host.cfg.always_on_top {
-            ex_style |= WS_EX_TOPMOST;
-        }
-        let title_w = wide_null("Maru Desktop");
-        let Ok(overlay_hwnd) = CreateWindowExW(
-            ex_style,
-            PCWSTR(overlay_class_w.as_ptr()),
-            PCWSTR(title_w.as_ptr()),
-            WS_POPUP,
-            init_x,
-            init_y,
-            init_w,
-            init_h,
-            HWND::default(),
-            None,
-            h_inst,
-            None,
-        ) else {
+        let Some(overlay_hwnd) =
+            host.create_cat_window(init_x, init_y, init_w, init_h, host.cfg.obs_capture_mode)
+        else {
             HOST_PTR.with(|cell| *cell.borrow_mut() = std::ptr::null_mut());
             if let Ok(h) = h_mutex {
                 let _ = CloseHandle(h);
@@ -1548,6 +1996,7 @@ pub fn run_overlay_app(delegate: Box<dyn OverlayDelegate>, opts: RunOptions) -> 
         let _ = GetClientRect(overlay_hwnd, &mut cr);
 
         host.input.register_raw_input(overlay_hwnd);
+        host.gamepad.register_raw_input(overlay_hwnd);
         host.input.install_keyboard_hook(overlay_hwnd, false);
         host.tray.register(host.menu_owner_hwnd);
         host.session_notify_registered =
@@ -1572,10 +2021,21 @@ pub fn run_overlay_app(delegate: Box<dyn OverlayDelegate>, opts: RunOptions) -> 
             );
         }
 
-        // First frame before showing so the layered window never flashes black/empty
+        // First frame before showing so the window never flashes black/empty
         host.last_tick_time = now_seconds();
         host.tick_and_render();
-        let _ = ShowWindow(overlay_hwnd, SW_SHOWNOACTIVATE);
+        let show_cmd = if host.obs_green_screen_active {
+            SW_SHOW
+        } else {
+            SW_SHOWNOACTIVATE
+        };
+        let _ = ShowWindow(overlay_hwnd, show_cmd);
+        if !host.obs_green_screen_active
+            && host.cfg.obs_capture_mode == ObsCaptureMode::Transparent
+            && host.cfg.obs_hide_desktop
+        {
+            host.park_offscreen_for_obs();
+        }
         if opts.open_settings_on_start {
             host.delegate.on_open_settings(&mut host.cfg);
         }
@@ -1637,6 +2097,8 @@ pub fn run_overlay_app(delegate: Box<dyn OverlayDelegate>, opts: RunOptions) -> 
         host.housekeeping();
     }
 
+    host.password_watcher.shutdown();
+    host.music_watcher.shutdown();
     host.delegate.on_shutdown();
     host.input.uninstall_keyboard_hook();
     HOST_PTR.with(|cell| *cell.borrow_mut() = std::ptr::null_mut());

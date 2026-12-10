@@ -9,6 +9,10 @@ use crate::draw_helpers::{
     blit_premultiplied_at, ellipse_path, mapped_cubic_path, polygon_path, polyline_path,
     round_stroke, rounded_rect_path, solid_paint, to_color,
 };
+use crate::peripherals::{
+    draw_gamepad_badges, draw_gamepad_controller, draw_gamepad_tail, draw_held_stylus,
+    draw_parked_stylus, draw_pen_tablet,
+};
 use crate::pose::CatPose;
 use cat_character::{CatCharacterSpec, DeskTheme, Rgba8};
 use cat_rig::{
@@ -1905,6 +1909,7 @@ fn draw_head_features(
 fn draw_music_headphones(
     pixmap: &mut Pixmap,
     head: &HeadCtx,
+    spec: &CatCharacterSpec,
     pose: &CatPose,
     transform: Transform,
 ) {
@@ -1913,54 +1918,138 @@ fn draw_music_headphones(
     }
     let pop = smooth01(pose.music_intensity);
     let drop_y = -14.0 * (1.0 - pop);
-    let a = (pop * 255.0).round() as u8;
+    let mk_col = |r: u8, g: u8, b: u8, a: f32| {
+        Rgba8::rgba(r, g, b, (a * pop * 255.0).round().clamp(0.0, 255.0) as u8)
+    };
     let beat = 0.72 + 0.28 * pose.music_phase.sin().abs();
+    let accent = spec.eyes.iris_mid;
+    let cf = spec.proportions.cheek_fullness;
+    let yaw_shift = pose.head_yaw * 2.5;
+    let ear_x = 43.0 * cf;
+    let ear_y = 2.0_f32;
+    let crown_y = -36.5_f32;
 
     let hp_ts = transform
         .pre_translate(head.center.x, head.center.y + drop_y)
         .pre_rotate(head.tilt.to_degrees())
         .pre_scale(head.scale, head.scale);
 
-    // Headband arch
+    // 1. Cushioned over-head arch band + subtle sheen
     let mut bpb = PathBuilder::new();
-    bpb.move_to(-43.0, -2.0);
-    bpb.cubic_to(-43.0, -45.0, 43.0, -45.0, 43.0, -2.0);
+    bpb.move_to(-ear_x + yaw_shift * 0.4, ear_y - 4.0);
+    bpb.cubic_to(
+        -ear_x * 0.94 + yaw_shift * 0.2,
+        crown_y - 7.5,
+        ear_x * 0.94 + yaw_shift * 0.2,
+        crown_y - 7.5,
+        ear_x + yaw_shift * 0.4,
+        ear_y - 4.0,
+    );
     if let Some(band) = bpb.finish() {
         pixmap.stroke_path(
             &band,
-            &solid_paint(Rgba8::rgba(0x28, 0x2A, 0x34, a)),
-            &round_stroke(4.8),
+            &solid_paint(mk_col(41, 44, 54, 0.98)),
+            &round_stroke(6.2),
             hp_ts,
             None,
         );
         pixmap.stroke_path(
             &band,
-            &solid_paint(Rgba8::rgba(0x45, 0x49, 0x58, a)),
-            &round_stroke(1.8),
+            &solid_paint(mk_col(255, 255, 255, 0.22)),
+            &round_stroke(1.6),
             hp_ts,
             None,
         );
     }
 
-    // Left & right earcups + pulsing LED rings
-    for sign in [-1.0_f32, 1.0_f32] {
-        let cx = sign * 44.0;
-        let cy = -1.0;
-        if let Some(cup) = rounded_rect_path(cx - 6.5, cy - 12.0, 13.0, 24.0, 6.0) {
+    // 2. Left & right cushioned over-ear cups + beat-pulsing Maru olive-gold LED rings
+    for side in [-1.0_f32, 1.0_f32] {
+        let cup_ts = hp_ts
+            .pre_translate(side * ear_x + yaw_shift * 0.55, ear_y)
+            .pre_rotate(side * -5.7);
+        if let Some(pad) = ellipse_path(-side * 1.5, 0.0, 5.2, 12.0) {
             pixmap.fill_path(
-                &cup,
-                &solid_paint(Rgba8::rgba(0x25, 0x27, 0x31, a)),
+                &pad,
+                &solid_paint(mk_col(26, 28, 36, 0.96)),
                 FillRule::Winding,
-                hp_ts,
+                cup_ts,
                 None,
             );
+        }
+        if let Some(shell) = ellipse_path(side * 2.0, 0.0, 6.6, 13.2) {
+            pixmap.fill_path(
+                &shell,
+                &solid_paint(mk_col(54, 59, 72, 0.99)),
+                FillRule::Winding,
+                cup_ts,
+                None,
+            );
+        }
+        if let Some(ring) = ellipse_path(side * 2.4, 0.0, 4.0, 8.2) {
             pixmap.stroke_path(
-                &cup,
-                &solid_paint(Rgba8::rgba(0x6D, 0xE8, 0x9B, (a as f32 * beat) as u8)),
-                &round_stroke(1.6),
-                hp_ts,
+                &ring,
+                &solid_paint(mk_col(accent.r, accent.g, accent.b, 0.88 * beat)),
+                &round_stroke(1.7),
+                cup_ts,
                 None,
             );
+        }
+    }
+
+    // 3. Three floating vector musical notes (♪ / ♫) drifting upward on both sides!
+    const NOTES: [(f32, f32, bool); 3] =
+        [(-1.0, 0.00, false), (1.0, 0.36, true), (-1.0, 0.68, true)];
+    for (side, off, dbl) in NOTES {
+        let cyc = (pose.music_phase * 0.14 + off).rem_euclid(1.0);
+        let fade_in = (cyc / 0.18).min(1.0);
+        let fade_out = ((1.0 - cyc) / 0.26).min(1.0);
+        let alpha = fade_in * fade_out * 0.92;
+        if alpha < 0.03 {
+            continue;
+        }
+        let nx = side * (ear_x + 10.0) + (cyc * std::f32::consts::TAU + off * 4.0).sin() * 5.5;
+        let ny = ear_y - 12.0 - cyc * 44.0;
+        let n_scale = 0.78 + 0.28 * (cyc * std::f32::consts::PI).sin();
+
+        let note_ts = hp_ts.pre_translate(nx, ny).pre_scale(n_scale, n_scale);
+        for pass in 0..2 {
+            let p_ts = if pass == 0 {
+                note_ts.pre_translate(0.8, 1.0)
+            } else {
+                note_ts
+            };
+            let col = if pass == 0 {
+                mk_col(26, 28, 38, alpha * 0.80)
+            } else {
+                mk_col(0xF6, 0xCE, 0x5E, alpha)
+            };
+            let paint = solid_paint(col);
+            let stroke = round_stroke(1.6);
+
+            if let Some(head1) = ellipse_path(-0.6, -0.3, 2.6, 1.9) {
+                pixmap.fill_path(&head1, &paint, FillRule::Winding, p_ts, None);
+            }
+            if dbl {
+                if let Some(beam) = polyline_path(&[
+                    Vec2::new(1.6, -0.6),
+                    Vec2::new(1.6, -11.5),
+                    Vec2::new(8.4, -13.2),
+                    Vec2::new(8.4, -2.4),
+                ]) {
+                    pixmap.stroke_path(&beam, &paint, &stroke, p_ts, None);
+                }
+                if let Some(head2) = ellipse_path(6.2, -2.1, 2.6, 1.9) {
+                    pixmap.fill_path(&head2, &paint, FillRule::Winding, p_ts, None);
+                }
+            } else {
+                let mut npb = PathBuilder::new();
+                npb.move_to(1.6, -0.6);
+                npb.line_to(1.6, -11.5);
+                npb.cubic_to(4.4, -11.0, 6.0, -9.4, 6.2, -7.5);
+                if let Some(flag) = npb.finish() {
+                    pixmap.stroke_path(&flag, &paint, &stroke, p_ts, None);
+                }
+            }
         }
     }
 }
@@ -2114,7 +2203,7 @@ fn draw_scruff_drag(
     );
 
     // 8. Retain headphones during drag (Red-Line #2!)
-    draw_music_headphones(pixmap, &head, pose, drag_ts);
+    draw_music_headphones(pixmap, &head, spec, pose, drag_ts);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2369,19 +2458,32 @@ pub fn draw_maru_scene(
         tilt: pose.body_tilt,
     };
 
-    // 1. Desk peripherals (behind cat)
-    draw_mouse(pixmap, masks, pose, theme, ts);
-    let allow_kb_cache = pose.rotation_deg.abs() <= 0.01 && !pose.flip_horizontal;
-    draw_keyboard(
-        pixmap,
-        kb_cache,
-        font,
-        text_cache,
-        pose,
-        theme,
-        ts,
-        allow_kb_cache,
-    );
+    // 1. Desk peripherals (omitted while Gamepad Mode holds the floating controller!)
+    if !pose.gamepad.active {
+        if pose.tablet_active {
+            draw_pen_tablet(pixmap, masks, pose, theme, ts);
+            let holding_pen = match pose.handedness {
+                DeskHandedness::RightHanded => pose.left_paw_on_mouse,
+                DeskHandedness::LeftHanded => pose.right_paw_on_mouse,
+            };
+            if !holding_pen {
+                draw_parked_stylus(pixmap, masks, pose, theme, ts);
+            }
+        } else {
+            draw_mouse(pixmap, masks, pose, theme, ts);
+        }
+        let allow_kb_cache = pose.rotation_deg.abs() <= 0.01 && !pose.flip_horizontal;
+        draw_keyboard(
+            pixmap,
+            kb_cache,
+            font,
+            text_cache,
+            pose,
+            theme,
+            ts,
+            allow_kb_cache,
+        );
+    }
 
     // Red-Line #3: cache sleeping cat layer while deeply asleep so sleeping frames cost <0.4ms.
     let can_cache_sleep = pose.sleepiness >= 0.90
@@ -2389,7 +2491,9 @@ pub fn draw_maru_scene(
         && pose.yawn_amount < 0.01
         && pose.tail_typing < 0.01
         && !pose.left_paw_active
-        && !pose.right_paw_active;
+        && !pose.right_paw_active
+        && !pose.gamepad.active
+        && !pose.tablet_active;
     if can_cache_sleep {
         let want_key = SleepingCatKey {
             width: pixmap.width(),
@@ -2417,7 +2521,8 @@ pub fn draw_maru_scene(
             if let Some(ref mut cpm) = cached {
                 cpm.fill(tiny_skia::Color::TRANSPARENT);
                 draw_seated_cat_body(
-                    cpm, masks, coat_cache, seat, &head, &body, spec, pose, lie_s, breath, ts,
+                    cpm, masks, coat_cache, font, text_cache, seat, &head, &body, spec, pose,
+                    theme, lie_s, breath, ts,
                 );
                 sleep_cache.pixmap = cached;
                 sleep_cache.key = Some(want_key);
@@ -2430,7 +2535,8 @@ pub fn draw_maru_scene(
     }
 
     draw_seated_cat_body(
-        pixmap, masks, coat_cache, seat, &head, &body, spec, pose, lie_s, breath, ts,
+        pixmap, masks, coat_cache, font, text_cache, seat, &head, &body, spec, pose, theme, lie_s,
+        breath, ts,
     );
 }
 
@@ -2439,11 +2545,14 @@ fn draw_seated_cat_body(
     pixmap: &mut Pixmap,
     masks: &mut ScratchMasks,
     coat_cache: &mut BakedCoatCache,
+    font: Option<&Font>,
+    text_cache: &mut GlyphTextCache,
     seat: Vec2,
     head: &HeadCtx,
     body: &BodyCtx,
     spec: &CatCharacterSpec,
     pose: &CatPose,
+    theme: &DeskTheme,
     lie_s: f32,
     breath: f32,
     ts: Transform,
@@ -2462,36 +2571,59 @@ fn draw_seated_cat_body(
 
     let tail = compute_tail_curve(seat, spec, pose, lie_s);
     let tail_in_front = pose.tail_typing > 0.05 || lie_s >= 0.45;
+    let holding_gamepad = pose.gamepad.active;
 
     // 2. Optional Pass 1: Unified white sticker outline (ears + silhouette outline are baked in coat_cache!)
     if pose.white_sticker_outline {
-        draw_tail(pixmap, masks, &tail, spec, cat_ts, true);
+        if holding_gamepad {
+            draw_gamepad_tail(pixmap, seat.x, seat.y, pose, spec, cat_ts, false, true);
+        } else {
+            draw_tail(pixmap, masks, &tail, spec, cat_ts, true);
+        }
         draw_hind_foot(pixmap, masks, seat, spec, pose, cat_ts, true);
         draw_front_paws(pixmap, masks, seat, head, spec, pose, cat_ts, true);
     }
 
     // 3. Back tail
-    if !tail_in_front {
+    if holding_gamepad {
+        draw_gamepad_tail(pixmap, seat.x, seat.y, pose, spec, cat_ts, false, false);
+    } else if !tail_in_front {
         draw_tail(pixmap, masks, &tail, spec, cat_ts, false);
     }
 
     // 4 & 5. 3D Ears + Unified Silhouette + Maru Tabby Coat + Tucked Hind Paws (tight-cropped cache!)
     coat_cache.draw_or_blit(pixmap, head, body, spec, pose, breath, cat_ts);
 
-    // 6. 3rd-key Hind Foot
-    draw_hind_foot(pixmap, masks, seat, spec, pose, cat_ts, false);
+    // 6. 3rd-key Hind Foot (or floating Gamepad + 3-coil helical front tail!)
+    if holding_gamepad {
+        draw_gamepad_controller(pixmap, seat.x, pose, theme, cat_ts);
+        draw_gamepad_tail(pixmap, seat.x, seat.y, pose, spec, cat_ts, true, false);
+    } else {
+        draw_hind_foot(pixmap, masks, seat, spec, pose, cat_ts, false);
+    }
 
-    // 7. Front Paws & Arms
+    // 7. Front Paws & Arms (+ held stylus on top of drawing paw in Pen Tablet Mode!)
     draw_front_paws(pixmap, masks, seat, head, spec, pose, cat_ts, false);
+    if !holding_gamepad && pose.tablet_active {
+        let holding_pen = match pose.handedness {
+            DeskHandedness::RightHanded => pose.left_paw_on_mouse,
+            DeskHandedness::LeftHanded => pose.right_paw_on_mouse,
+        };
+        if holding_pen {
+            draw_held_stylus(pixmap, masks, pose, theme, cat_ts);
+        }
+    }
 
     // 8. 2.5D Head Features (Eyes, Terracotta Nose, Whiskers, Mouth)
     draw_head_features(pixmap, masks, head, spec, pose, cat_ts);
 
-    // 9. Music Headphones
-    draw_music_headphones(pixmap, head, pose, cat_ts);
+    // 9. Music Headphones + Floating Vector Music Notes
+    draw_music_headphones(pixmap, head, spec, pose, cat_ts);
 
-    // 10. Front Tail (sleep curl or 4th-key typing)
-    if tail_in_front {
+    // 10. Front Tail (sleep curl or 4th-key typing) or Gamepad Button Badges
+    if holding_gamepad {
+        draw_gamepad_badges(pixmap, font, text_cache, seat.x, pose, cat_ts);
+    } else if tail_in_front {
         draw_tail(pixmap, masks, &tail, spec, cat_ts, false);
     }
 }
@@ -2578,7 +2710,7 @@ pub fn profile_seated_scene(
 
     let t = Instant::now();
     draw_head_features(pixmap, masks, &head, spec, pose, ts);
-    draw_music_headphones(pixmap, &head, pose, ts);
+    draw_music_headphones(pixmap, &head, spec, pose, ts);
     prof.face_us = t.elapsed().as_secs_f64() * 1e6;
 
     let t = Instant::now();

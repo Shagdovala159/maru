@@ -120,6 +120,8 @@ pub struct RenderedPoseKey {
     pub key_glow_hash: u64,
     pub pills_hash: u64,
     pub particles_hash: u64,
+    pub tablet_hash: u64,
+    pub gamepad_hash: u64,
 }
 
 impl RenderedPoseKey {
@@ -162,6 +164,37 @@ impl RenderedPoseKey {
             q(pt.pos.x, 4.0).hash(&mut pth);
             q(pt.pos.y, 4.0).hash(&mut pth);
             q(pt.progress, 25.0).hash(&mut pth);
+        }
+
+        let mut tbh = FnvHasher::default();
+        pose.tablet_active.hash(&mut tbh);
+        if pose.tablet_active {
+            q(pose.tablet_nib.x, 10.0).hash(&mut tbh);
+            q(pose.tablet_nib.y, 10.0).hash(&mut tbh);
+            q(pose.tablet_pen_press, 25.0).hash(&mut tbh);
+            q(pose.tablet_pen_tilt, 25.0).hash(&mut tbh);
+            pose.tablet_trail.len().hash(&mut tbh);
+            for pt in &pose.tablet_trail {
+                q(pt.point.x, 4.0).hash(&mut tbh);
+                q(pt.point.y, 4.0).hash(&mut tbh);
+                q(pt.age, 20.0).hash(&mut tbh);
+            }
+        }
+
+        let mut gph = FnvHasher::default();
+        pose.gamepad.active.hash(&mut gph);
+        if pose.gamepad.active {
+            pose.gamepad.layout.hash(&mut gph);
+            pose.gamepad.keys.hash(&mut gph);
+            q(pose.gamepad.x, 25.0).hash(&mut gph);
+            q(pose.gamepad.y, 25.0).hash(&mut gph);
+            q(pose.gamepad.left_lift, 25.0).hash(&mut gph);
+            q(pose.gamepad.right_lift, 25.0).hash(&mut gph);
+            q(pose.gamepad.recoil, 25.0).hash(&mut gph);
+            q(pose.time * 3.2, 16.0).hash(&mut gph);
+            for &b in &pose.gamepad.badges {
+                q(b, 20.0).hash(&mut gph);
+            }
         }
 
         Self {
@@ -258,6 +291,8 @@ impl RenderedPoseKey {
             key_glow_hash: kg_hash,
             pills_hash: ph.finish(),
             particles_hash: pth.finish(),
+            tablet_hash: tbh.finish(),
+            gamepad_hash: gph.finish(),
         }
     }
 }

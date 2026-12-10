@@ -4,10 +4,11 @@ mod desk;
 mod draw_helpers;
 mod effects;
 mod maru;
+mod peripherals;
 pub mod pose;
 
 pub use maru::SceneProfileUs;
-pub use pose::{CatPose, FloatingPill, Particle, ParticleKind};
+pub use pose::{CatPose, FloatingPill, Particle, ParticleKind, TabletStrokePoint};
 
 use cat_character::{CatCharacterSpec, DeskTheme};
 use cat_rig::{CANVAS_HEIGHT, CANVAS_WIDTH, HEAD_REST_Y, HEAD_SHIFT_PER_YAW, Vec2};
@@ -119,20 +120,37 @@ impl CatRenderer {
             return CatHitZone::Body;
         }
 
-        // Desk footprint (keyboard + sliding mouse) adapts to Right/Left-Handed layout.
-        let mouse = pose.live_mouse_center();
-        let mdx = (point.x - mouse.x) / 26.0;
-        let mdy = (point.y - mouse.y) / 24.0;
-        if mdx * mdx + mdy * mdy <= 1.0 {
-            return CatHitZone::Body;
-        }
-        let kb_dx = pose.handedness.keyboard_offset_x();
-        if point.x >= 96.0 + kb_dx
-            && point.x <= 294.0 + kb_dx
-            && point.y >= 232.0
-            && point.y <= 296.0
-        {
-            return CatHitZone::Body;
+        // Desk footprint (gamepad, pen tablet, keyboard + sliding mouse)
+        if pose.gamepad.active {
+            let gy = cat_rig::GAMEPAD_CENTER_Y;
+            if (point.x - cx).abs() <= cat_rig::GAMEPAD_HIT_HALF_WIDTH
+                && point.y >= gy + cat_rig::GAMEPAD_HIT_TOP
+                && point.y <= gy + cat_rig::GAMEPAD_HIT_BOTTOM
+            {
+                return CatHitZone::Body;
+            }
+        } else {
+            if pose.tablet_active {
+                let tc = cat_rig::tablet_quad_point(0.5, 0.5, pose.handedness);
+                if (point.x - tc.x).abs() <= 44.0 && (point.y - tc.y).abs() <= 30.0 {
+                    return CatHitZone::Body;
+                }
+            } else {
+                let mouse = pose.live_mouse_center();
+                let mdx = (point.x - mouse.x) / 26.0;
+                let mdy = (point.y - mouse.y) / 24.0;
+                if mdx * mdx + mdy * mdy <= 1.0 {
+                    return CatHitZone::Body;
+                }
+            }
+            let kb_dx = pose.handedness.keyboard_offset_x();
+            if point.x >= 96.0 + kb_dx
+                && point.x <= 294.0 + kb_dx
+                && point.y >= 232.0
+                && point.y <= 296.0
+            {
+                return CatHitZone::Body;
+            }
         }
 
         CatHitZone::None

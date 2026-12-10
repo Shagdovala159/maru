@@ -1,6 +1,6 @@
 //! Pure-Rust behavioral configuration consumed by `CatPhysics` (zero OS dependencies).
 
-use cat_rig::DeskHandedness;
+use cat_rig::{DeskHandedness, GamepadMode, TabletMode};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -23,6 +23,9 @@ pub struct PhysicsConfig {
     pub enable_drag_animation: bool,
     pub always_hunt: bool,
     pub auto_headphones_on_music: bool,
+    pub password_privacy: bool,
+    pub tablet_mode: TabletMode,
+    pub gamepad_mode: GamepadMode,
 }
 
 impl Default for PhysicsConfig {
@@ -45,6 +48,9 @@ impl Default for PhysicsConfig {
             enable_drag_animation: true,
             always_hunt: false,
             auto_headphones_on_music: true,
+            password_privacy: true,
+            tablet_mode: TabletMode::Auto,
+            gamepad_mode: GamepadMode::Auto,
         }
     }
 }
